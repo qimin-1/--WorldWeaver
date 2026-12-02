@@ -20,6 +20,8 @@ export {
   type IdempotencyVerdict,
 } from './task.js';
 
+export { createTask, type CreateTaskInput, type CreateTaskResult } from './create.js';
+
 export {
   requestCancel,
   acknowledgeCancel,

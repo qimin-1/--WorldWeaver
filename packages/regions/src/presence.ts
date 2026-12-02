@@ -18,11 +18,10 @@
  *    calls.
  */
 
-import { and, count, eq, gt, lte, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, lte, sql } from 'drizzle-orm';
 
-import { newId, ProtocolError, type Sensitivity } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
-import { tables } from '@world-harness/events';
+import { newId, ProtocolError, REGION_EVENTS, type Sensitivity } from '@world-harness/protocol';
+import { EventStore, tables, type Tx } from '@world-harness/events';
 
 export interface RegionCapacity {
   readonly max_workers: number;
@@ -45,6 +44,74 @@ export const DEFAULT_CAPACITY: RegionCapacity = {
 };
 
 export type PresencePurpose = 'worker' | 'observer';
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Resolve the capacity a region actually advertises.
+ *
+ * The blueprint/deployment is the source of truth (§10.4 "必须允许按区域调整"); the caller's
+ * fallback is only used for a region that has no running deployment yet. Unknown fields are
+ * ignored rather than cast, so a malformed deployment cannot silently set a negative limit.
+ */
+export async function capacityForRegion(
+  tx: Tx,
+  tenantId: string,
+  regionId: string,
+  fallback: Partial<RegionCapacity> = {},
+): Promise<RegionCapacity> {
+  const rows = await tx
+    .select({ capacity: tables.regionDeployments.capacity })
+    .from(tables.regionDeployments)
+    .where(
+      and(
+        eq(tables.regionDeployments.tenantId, tenantId),
+        eq(tables.regionDeployments.regionId, regionId),
+        eq(tables.regionDeployments.status, 'running'),
+      ),
+    )
+    .orderBy(desc(tables.regionDeployments.startedAt))
+    .limit(1);
+
+  const declared =
+    rows[0]?.capacity !== null && typeof rows[0]?.capacity === 'object'
+      ? (rows[0].capacity as Record<string, unknown>)
+      : {};
+
+  const capacity: RegionCapacity = {
+    max_workers:
+      positiveInteger(declared['max_workers']) ??
+      fallback.max_workers ??
+      DEFAULT_CAPACITY.max_workers,
+    max_observers:
+      positiveInteger(declared['max_observers']) ??
+      fallback.max_observers ??
+      DEFAULT_CAPACITY.max_observers,
+    max_running_tasks:
+      positiveInteger(declared['max_running_tasks']) ??
+      fallback.max_running_tasks ??
+      DEFAULT_CAPACITY.max_running_tasks,
+    max_queued_tasks:
+      positiveInteger(declared['max_queued_tasks']) ??
+      fallback.max_queued_tasks ??
+      DEFAULT_CAPACITY.max_queued_tasks,
+    per_agent_tasks:
+      positiveInteger(declared['per_agent_tasks']) ??
+      fallback.per_agent_tasks ??
+      DEFAULT_CAPACITY.per_agent_tasks,
+    session_ttl_seconds:
+      positiveInteger(declared['session_ttl_seconds']) ??
+      fallback.session_ttl_seconds ??
+      DEFAULT_CAPACITY.session_ttl_seconds,
+    admission_timeout_seconds:
+      positiveInteger(declared['admission_timeout_seconds']) ??
+      fallback.admission_timeout_seconds ??
+      DEFAULT_CAPACITY.admission_timeout_seconds,
+  };
+  return capacity;
+}
 
 export interface EnterRegionInput {
   readonly tenantId: string;
@@ -76,6 +143,46 @@ export interface PresenceSession {
   readonly dataScope: Record<string, unknown>;
   readonly expiresAt: string;
   readonly policyVersion: number;
+}
+
+interface PresenceEventContext {
+  readonly tenantId: string;
+  readonly regionId: string;
+  readonly sessionId: string;
+  readonly taskId: string;
+  readonly agentInstanceId: string;
+}
+
+/**
+ * Record the presence fact in the same transaction as the status change (§10.3 step 6,
+ * §38.2). A session that exists only as a row is invisible to the archive and cannot be
+ * replayed; the event is what makes "who entered when, and with which capabilities" auditable.
+ */
+async function appendPresenceEvent(
+  tx: Tx,
+  eventType: string,
+  context: PresenceEventContext,
+  data: Record<string, unknown>,
+  nowMs: number,
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: context.tenantId,
+      occurred_at: new Date(nowMs).toISOString(),
+      received_at: new Date(nowMs).toISOString(),
+      source: { kind: 'agent', id: context.agentInstanceId },
+      subject: { kind: 'region', id: context.regionId },
+      region_id: context.regionId,
+      presence_session_id: context.sessionId,
+      task_id: context.taskId,
+      agent_instance_id: context.agentInstanceId,
+      sensitivity: 'internal',
+      event_type: eventType,
+      data,
+    },
+    newId(nowMs),
+  );
 }
 
 /**
@@ -168,6 +275,28 @@ export async function enterRegion(tx: Tx, input: EnterRegionInput): Promise<Pres
     createdAt: new Date(nowMs),
     updatedAt: new Date(nowMs),
   });
+
+  await appendPresenceEvent(
+    tx,
+    REGION_EVENTS.entered,
+    {
+      tenantId: input.tenantId,
+      regionId: input.regionId,
+      sessionId,
+      taskId: input.taskId,
+      agentInstanceId: input.agentInstanceId,
+    },
+    {
+      presence_session_id: sessionId,
+      task_id: input.taskId,
+      agent_instance_id: input.agentInstanceId,
+      purpose: input.purpose,
+      allowed_capabilities: input.requestedCapabilities,
+      expires_at: expiresAt.toISOString(),
+      policy_version: input.policyVersion,
+    },
+    nowMs,
+  );
 
   return {
     id: sessionId,
@@ -314,7 +443,12 @@ export async function revokeSession(
   nowMs: number = Date.now(),
 ): Promise<boolean> {
   const rows = await tx
-    .select({ status: tables.presenceSessions.status })
+    .select({
+      status: tables.presenceSessions.status,
+      regionId: tables.presenceSessions.regionId,
+      taskId: tables.presenceSessions.taskId,
+      agentInstanceId: tables.presenceSessions.agentInstanceId,
+    })
     .from(tables.presenceSessions)
     .where(
       and(
@@ -342,6 +476,20 @@ export async function revokeSession(
       ),
     );
 
+  await appendPresenceEvent(
+    tx,
+    REGION_EVENTS.sessionRevoked,
+    {
+      tenantId,
+      regionId: session.regionId,
+      sessionId,
+      taskId: session.taskId,
+      agentInstanceId: session.agentInstanceId,
+    },
+    { presence_session_id: sessionId, reason },
+    nowMs,
+  );
+
   return true;
 }
 
@@ -352,6 +500,25 @@ export async function closeSession(
   sessionId: string,
   nowMs: number = Date.now(),
 ): Promise<void> {
+  const rows = await tx
+    .select({
+      status: tables.presenceSessions.status,
+      regionId: tables.presenceSessions.regionId,
+      taskId: tables.presenceSessions.taskId,
+      agentInstanceId: tables.presenceSessions.agentInstanceId,
+    })
+    .from(tables.presenceSessions)
+    .where(
+      and(
+        eq(tables.presenceSessions.tenantId, tenantId),
+        eq(tables.presenceSessions.id, sessionId),
+      ),
+    )
+    .for('update');
+
+  const session = rows[0];
+  if (session === undefined || session.status !== 'active') return;
+
   await tx
     .update(tables.presenceSessions)
     .set({ status: 'closed', closedAt: new Date(nowMs), updatedAt: new Date(nowMs) })
@@ -362,6 +529,20 @@ export async function closeSession(
         eq(tables.presenceSessions.status, 'active'),
       ),
     );
+
+  await appendPresenceEvent(
+    tx,
+    REGION_EVENTS.left,
+    {
+      tenantId,
+      regionId: session.regionId,
+      sessionId,
+      taskId: session.taskId,
+      agentInstanceId: session.agentInstanceId,
+    },
+    { presence_session_id: sessionId, reason: 'left' },
+    nowMs,
+  );
 }
 
 /**

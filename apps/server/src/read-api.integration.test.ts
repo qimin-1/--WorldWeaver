@@ -828,6 +828,427 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(report.summary.unknown).toBeGreaterThan(0);
   });
 
+  it('creates a draft agent definition, then publishes immutable versions', async () => {
+    const cookie = await login();
+    const slug = `audit-agent-${newId().slice(-8)}`;
+    const definition = {
+      display_name: '审计智能体',
+      role: 'worker' as const,
+      model_policy: { profile_ref: 'dev-profile' },
+      memory_policy: { read_scopes: ['task'], write_scope: 'task' },
+      budget_policy: { max_steps: 12 },
+    };
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/agents/definitions',
+      headers: { cookie },
+      payload: { slug, definition },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const draft = created.json<{
+      definition: { id: string; status: string; current_version: number };
+    }>().definition;
+    expect(draft).toMatchObject({ status: 'draft', current_version: 0 });
+
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/agents/definitions/${draft.id}`,
+      headers: { cookie },
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json()).toMatchObject({
+      definition: { id: draft.id, current_version: 0 },
+      draft: { display_name: '审计智能体' },
+      published: [],
+    });
+
+    const published = await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/definitions/${draft.id}/publish`,
+      headers: { cookie },
+      payload: {},
+    });
+    expect(published.statusCode, published.body).toBe(200);
+    expect(published.json()).toMatchObject({
+      definition: { id: draft.id, status: 'active', current_version: 1 },
+    });
+
+    const changed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/definitions/${draft.id}/publish`,
+      headers: { cookie },
+      payload: { definition: { ...definition, display_name: '审计智能体 v2' } },
+    });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json()).toMatchObject({ definition: { current_version: 2 } });
+
+    const versions = await app.inject({
+      method: 'GET',
+      url: `/api/v1/agents/definitions/${draft.id}`,
+      headers: { cookie },
+    });
+    expect(
+      versions.json<{
+        published: { version_no: number; definition: { display_name: string } }[];
+      }>().published,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          version_no: 1,
+          definition: expect.objectContaining({ display_name: '审计智能体' }),
+        }),
+        expect.objectContaining({
+          version_no: 2,
+          definition: expect.objectContaining({ display_name: '审计智能体 v2' }),
+        }),
+      ]),
+    );
+
+    const events = await db
+      .select()
+      .from(tables.events)
+      .where(eq(tables.events.tenantId, tenantId));
+    expect(events.map((event) => event.eventType)).toEqual(
+      expect.arrayContaining(['agent.definition_created', 'agent.definition_published']),
+    );
+  });
+
+  it('pauses and resumes an agent instance through the control API', async () => {
+    const cookie = await login();
+    const definition = await app.inject({
+      method: 'POST',
+      url: '/api/v1/agents/definitions',
+      headers: { cookie },
+      payload: {
+        slug: `pause-agent-${newId().slice(-8)}`,
+        definition: {
+          display_name: '可暂停智能体',
+          role: 'worker',
+          model_policy: { profile_ref: 'dev-profile' },
+          memory_policy: { read_scopes: ['task'], write_scope: 'task' },
+          budget_policy: { max_steps: 3 },
+        },
+      },
+    });
+    expect(definition.statusCode, definition.body).toBe(201);
+    const definitionId = definition.json<{ definition: { id: string } }>().definition.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/definitions/${definitionId}/publish`,
+      headers: { cookie },
+      payload: {},
+    });
+
+    const instanceId = newId();
+    await db.insert(tables.agentInstances).values({
+      id: instanceId,
+      tenantId,
+      agentDefinitionId: definitionId,
+      definitionVersion: 1,
+      status: 'idle',
+    });
+
+    const paused = await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/${instanceId}/pause`,
+      headers: { cookie },
+      payload: { reason: 'operator pause' },
+    });
+    expect(paused.statusCode, paused.body).toBe(200);
+    expect(paused.json()).toMatchObject({ agent: { status: 'paused' } });
+
+    const resumed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/${instanceId}/resume`,
+      headers: { cookie },
+    });
+    expect(resumed.statusCode, resumed.body).toBe(200);
+    expect(resumed.json()).toMatchObject({ agent: { status: 'idle' } });
+  });
+
+  it('creates a task only with a valid spec, budget and idempotency key', async () => {
+    const cookie = await login();
+    const payload = {
+      title: '核对发布说明',
+      goal: '逐项核对发布说明中的数字与来源。',
+      allowed_regions: [regionId],
+      allowed_capabilities: ['code.task.execute.v1'],
+      completion_criteria: ['每个数字都有来源'],
+      budget: { max_model_cost: 100, max_steps: 5 },
+      idempotency_key: `task-key-${newId().slice(-8)}`,
+      idempotency_window_seconds: 600,
+    };
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/tasks',
+      headers: { cookie },
+      payload,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const task = created.json<{
+      task: { taskId: string; status: string; deduplicated: boolean };
+    }>().task;
+    expect(task).toMatchObject({ status: 'queued', deduplicated: false });
+
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/api/v1/tasks',
+      headers: { cookie },
+      payload,
+    });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toMatchObject({
+      task: { taskId: task.taskId, deduplicated: true },
+    });
+
+    const conflict = await app.inject({
+      method: 'POST',
+      url: '/api/v1/tasks',
+      headers: { cookie },
+      payload: { ...payload, goal: '另一个目标' },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({ error: { code: 'IDEMPOTENCY_CONFLICT' } });
+
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/v1/tasks',
+      headers: { cookie },
+      payload: { ...payload, completion_criteria: [] },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/tasks/${task.taskId}`,
+      headers: { cookie },
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json<{ timeline: { type: string }[] }>().timeline.map((row) => row.type)).toEqual(
+      expect.arrayContaining(['task.proposed', 'task.queued']),
+    );
+  });
+
+  it('enters a region, reports capacity, and records the leave event', async () => {
+    const cookie = await login();
+    const definition = await app.inject({
+      method: 'POST',
+      url: '/api/v1/agents/definitions',
+      headers: { cookie },
+      payload: {
+        slug: `presence-agent-${newId().slice(-8)}`,
+        definition: {
+          display_name: '区域观察员',
+          role: 'worker',
+          model_policy: { profile_ref: 'dev-profile' },
+          memory_policy: { read_scopes: ['task'], write_scope: 'task' },
+          budget_policy: { max_steps: 3 },
+        },
+      },
+    });
+    expect(definition.statusCode, definition.body).toBe(201);
+    const definitionId = definition.json<{ definition: { id: string } }>().definition.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/definitions/${definitionId}/publish`,
+      headers: { cookie },
+      payload: {},
+    });
+
+    const agentInstanceId = newId();
+    await db.insert(tables.agentInstances).values({
+      id: agentInstanceId,
+      tenantId,
+      agentDefinitionId: definitionId,
+      definitionVersion: 1,
+      status: 'idle',
+    });
+
+    const taskResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/tasks',
+      headers: { cookie },
+      payload: {
+        title: '进入区域',
+        goal: '读取区域指标并返回一份摘要。',
+        allowed_regions: [regionId],
+        allowed_capabilities: ['code.task.execute.v1'],
+        completion_criteria: ['返回摘要'],
+        queue: false,
+      },
+    });
+    expect(taskResponse.statusCode, taskResponse.body).toBe(201);
+    const taskId = taskResponse.json<{ task: { taskId: string } }>().task.taskId;
+
+    const attemptId = newId();
+    await db.insert(tables.taskAttempts).values({
+      id: attemptId,
+      tenantId,
+      taskId,
+      attemptNo: 1,
+      agentInstanceId,
+      status: 'running',
+      startedAt: new Date(),
+    });
+    await db
+      .update(tables.tasks)
+      .set({ currentAttemptId: attemptId, status: 'running' })
+      .where(eq(tables.tasks.id, taskId));
+
+    await db
+      .update(tables.regionVersions)
+      .set({
+        bundle: { capacity: { max_workers: 2 }, capabilities: ['code.task.execute.v1'] },
+      })
+      .where(eq(tables.regionVersions.regionId, regionId));
+
+    const entered = await app.inject({
+      method: 'POST',
+      url: `/api/v1/regions/${regionId}/enter`,
+      headers: { cookie },
+      payload: {
+        task_id: taskId,
+        agent_instance_id: agentInstanceId,
+        purpose: 'worker',
+        requested_capabilities: ['code.task.execute.v1'],
+        data_scope: { node_ids: [nodeId] },
+      },
+    });
+    expect(entered.statusCode, entered.body).toBe(201);
+    const session = entered.json<{ presence_session_id: string; status: string }>();
+    expect(session.status).toBe('active');
+
+    const capacity = await app.inject({
+      method: 'GET',
+      url: `/api/v1/regions/${regionId}/capacity`,
+      headers: { cookie },
+    });
+    expect(capacity.statusCode, capacity.body).toBe(200);
+    expect(capacity.json()).toMatchObject({ workers: 1, max_workers: 2 });
+
+    const left = await app.inject({
+      method: 'POST',
+      url: `/api/v1/regions/${regionId}/leave`,
+      headers: { cookie },
+      payload: { session_id: session.presence_session_id },
+    });
+    expect(left.statusCode, left.body).toBe(200);
+    expect(left.json()).toMatchObject({ left: true, status: 'closed' });
+
+    const events = await db
+      .select()
+      .from(tables.events)
+      .where(eq(tables.events.tenantId, tenantId));
+    expect(events.map((event) => event.eventType)).toEqual(
+      expect.arrayContaining(['region.entered', 'region.left']),
+    );
+  });
+
+  it('filters observations by freshness instead of returning stale data as live', async () => {
+    const cookie = await login();
+    const now = Date.now();
+    const freshId = newId();
+    const staleId = newId();
+
+    await db.insert(tables.observations).values([
+      {
+        id: freshId,
+        tenantId,
+        connectorId: 'synthetic-fresh',
+        subjectType: 'mobile',
+        subjectId: 'phone-1',
+        observationType: 'battery',
+        occurredAt: new Date(now),
+        observedAt: new Date(now),
+        receivedAt: new Date(now),
+        freshnessTtlSeconds: 300,
+        normalizedData: { level: 80 },
+        dedupKey: `fresh-${freshId}`,
+      },
+      {
+        id: staleId,
+        tenantId,
+        connectorId: 'synthetic-stale',
+        subjectType: 'mobile',
+        subjectId: 'phone-1',
+        observationType: 'battery',
+        occurredAt: new Date(now - 3_600_000),
+        observedAt: new Date(now - 3_600_000),
+        receivedAt: new Date(now - 3_600_000),
+        freshnessTtlSeconds: 60,
+        normalizedData: { level: 12 },
+        dedupKey: `stale-${staleId}`,
+      },
+    ]);
+
+    const fresh = await app.inject({
+      method: 'GET',
+      url: '/api/v1/observations?fresh=true',
+      headers: { cookie },
+    });
+    expect(fresh.statusCode, fresh.body).toBe(200);
+    expect(
+      fresh.json<{ observations: { observation_id: string; fresh: boolean }[] }>().observations,
+    ).toEqual([expect.objectContaining({ observation_id: freshId, fresh: true })]);
+
+    const stale = await app.inject({
+      method: 'GET',
+      url: '/api/v1/observations?fresh=false',
+      headers: { cookie },
+    });
+    expect(stale.statusCode, stale.body).toBe(200);
+    expect(
+      stale.json<{ observations: { observation_id: string; fresh: boolean }[] }>().observations,
+    ).toEqual([expect.objectContaining({ observation_id: staleId, fresh: false })]);
+  });
+
+  it('re-reads and revokes an approval instead of deciding from a cached preview', async () => {
+    const cookie = await login();
+    const approvalId = newId();
+    await db.insert(tables.approvals).values({
+      id: approvalId,
+      tenantId,
+      taskId: 'task-approval',
+      taskAttemptId: 'attempt-approval',
+      capabilityName: 'server.service.restart.v1',
+      risk: 'R3',
+      proposalHash: `sha256:${'b'.repeat(64)}`,
+      preview: { service: 'nginx', action: 'restart' },
+      policyVersion: 1,
+      status: 'awaiting_user',
+      requestedBy: 'agent:requester',
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/approvals/${approvalId}`,
+      headers: { cookie },
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json()).toMatchObject({
+      approval: { approval_id: approvalId, preview: { service: 'nginx' } },
+    });
+
+    const revoked = await app.inject({
+      method: 'POST',
+      url: `/api/v1/approvals/${approvalId}/revoke`,
+      headers: { cookie },
+      payload: { reason: 'target changed' },
+    });
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    expect(revoked.json()).toMatchObject({ revoked: true });
+
+    const after = await app.inject({
+      method: 'GET',
+      url: `/api/v1/approvals/${approvalId}`,
+      headers: { cookie },
+    });
+    expect(after.json()).toMatchObject({ approval: { status: 'revoked' } });
+  });
+
   it('keeps the tenant boundary on every list', async () => {
     const cookie = await login();
     const other = await ensureBootstrap(db, {

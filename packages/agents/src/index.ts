@@ -48,6 +48,16 @@ export {
 } from './instance.js';
 
 export {
+  createAgentDefinition,
+  publishAgentDefinition,
+  listAgentDefinitions,
+  getAgentDefinition,
+  type AgentDefinitionView,
+  type CreateAgentDefinitionInput,
+  type PublishAgentDefinitionInput,
+} from './definition-admin.js';
+
+export {
   readModelProfile,
   profileModel,
   activeModelProfile,

@@ -16,7 +16,7 @@
  *    TTL, and reports `stale` instead of pretending the value is live.
  */
 
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import {
   assessClock,
@@ -658,6 +658,8 @@ export interface ObservationView {
   readonly sensitivity: string;
   readonly quality_flags: readonly string[];
   readonly clock_suspect: boolean;
+  readonly fresh: boolean;
+  readonly fresh_until: string;
   readonly normalized_data: Record<string, unknown>;
 }
 
@@ -667,15 +669,27 @@ export async function listObservations(
   options: {
     readonly subjectId?: string;
     readonly observationType?: string;
+    /** When set, only fresh (true) or only stale (false) observations are returned (§39.5). */
+    readonly fresh?: boolean;
+    readonly nowMs?: number;
     readonly limit?: number;
   } = {},
 ): Promise<readonly ObservationView[]> {
+  const nowMs = options.nowMs ?? Date.now();
   const conditions = [eq(tables.observations.tenantId, tenantId)];
   if (options.subjectId !== undefined) {
     conditions.push(eq(tables.observations.subjectId, options.subjectId));
   }
   if (options.observationType !== undefined) {
     conditions.push(eq(tables.observations.observationType, options.observationType));
+  }
+  if (options.fresh !== undefined) {
+    const freshUntil = sql`${tables.observations.observedAt} + (${tables.observations.freshnessTtlSeconds} * interval '1 second')`;
+    conditions.push(
+      options.fresh
+        ? sql`${freshUntil} > ${new Date(nowMs)}`
+        : sql`${freshUntil} <= ${new Date(nowMs)}`,
+    );
   }
 
   const rows = await db
@@ -685,20 +699,25 @@ export async function listObservations(
     .orderBy(desc(tables.observations.occurredAt))
     .limit(Math.min(options.limit ?? 100, 500));
 
-  return rows.map((row) => ({
-    observation_id: row.id,
-    connector_id: row.connectorId,
-    subject_type: row.subjectType,
-    subject_id: row.subjectId,
-    observation_type: row.observationType,
-    occurred_at: row.occurredAt.toISOString(),
-    observed_at: row.observedAt.toISOString(),
-    received_at: row.receivedAt.toISOString(),
-    sensitivity: row.sensitivity,
-    quality_flags: row.qualityFlags as string[],
-    clock_suspect: row.clockSuspect,
-    normalized_data: row.normalizedData as Record<string, unknown>,
-  }));
+  return rows.map((row) => {
+    const freshUntil = new Date(row.observedAt.getTime() + row.freshnessTtlSeconds * 1000);
+    return {
+      observation_id: row.id,
+      connector_id: row.connectorId,
+      subject_type: row.subjectType,
+      subject_id: row.subjectId,
+      observation_type: row.observationType,
+      occurred_at: row.occurredAt.toISOString(),
+      observed_at: row.observedAt.toISOString(),
+      received_at: row.receivedAt.toISOString(),
+      sensitivity: row.sensitivity,
+      quality_flags: row.qualityFlags as string[],
+      clock_suspect: row.clockSuspect,
+      fresh: freshUntil.getTime() > nowMs,
+      fresh_until: freshUntil.toISOString(),
+      normalized_data: row.normalizedData as Record<string, unknown>,
+    };
+  });
 }
 
 export interface CandidateView {

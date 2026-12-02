@@ -14,6 +14,47 @@ export type LeaseMode = 'shared' | 'limited' | 'exclusive' | 'resource_exclusive
 export type RegionKind =
   'service' | 'device' | 'virtual' | 'information' | 'research' | 'workspace';
 
+export type AgentRole =
+  | 'general_manager'
+  | 'region_manager'
+  | 'worker'
+  | 'npc'
+  | 'observer'
+  | 'verifier'
+  | 'archivist'
+  | 'region_creator'
+  | 'optimizer';
+
+export interface AgentDefinitionDocument {
+  readonly id: string;
+  readonly tenant_id: string;
+  readonly slug: string;
+  readonly display_name?: string;
+  readonly version: number;
+  readonly role: AgentRole;
+  readonly status: 'draft' | 'active' | 'paused' | 'archived';
+  readonly model_policy: {
+    readonly profile_ref: string;
+    readonly allowed_fallbacks?: readonly string[];
+  };
+  readonly region_access?: readonly {
+    readonly region_ref: string;
+    readonly access: 'deny' | 'observe' | 'task_only' | 'manage';
+  }[];
+  readonly memory_policy: {
+    readonly read_scopes: readonly string[];
+    readonly write_scope: string;
+    readonly max_context_items?: number;
+  };
+  readonly budget_policy: {
+    readonly max_model_cost?: number;
+    readonly max_steps?: number;
+    readonly max_active_tasks?: number;
+  };
+  readonly trigger_policy?: Record<string, unknown>;
+  readonly persona_artifact_ref?: string | null;
+}
+
 export interface RuntimeRequirementSet {
   readonly os: string;
   readonly arch: string;

@@ -562,16 +562,28 @@ export function registerReadApi(ctx: ReadApiContext): void {
   // Observations (§29.2 `/observations/*`, §14)
   // -------------------------------------------------------------------------
   app.get<{
-    Querystring: { subject_id?: string; type?: string; limit?: string };
+    Querystring: { subject_id?: string; type?: string; fresh?: string; limit?: string };
   }>('/api/v1/observations', async (request, reply) => {
     try {
       const identity = await user(request);
+      const fresh =
+        request.query.fresh === undefined
+          ? undefined
+          : request.query.fresh === 'true'
+            ? true
+            : request.query.fresh === 'false'
+              ? false
+              : undefined;
+      if (request.query.fresh !== undefined && fresh === undefined) {
+        throw new ProtocolError('VALIDATION_FAILED', 'fresh must be true or false');
+      }
       return {
         observations: await listObservations(db, identity.tenantId, {
           ...(request.query.subject_id === undefined
             ? {}
             : { subjectId: request.query.subject_id }),
           ...(request.query.type === undefined ? {} : { observationType: request.query.type }),
+          ...(fresh === undefined ? {} : { fresh }),
           limit: numberParam(request.query.limit, 100),
         }),
       };

@@ -18,6 +18,7 @@ import {
   schemaFor,
   schemaNames,
   validateDocument,
+  type AgentDefinitionDocument,
   type ApprovalDocument,
   type CapabilityDocument,
   type MemoryRecordDocument,
@@ -29,6 +30,20 @@ import {
 } from './index.js';
 
 const NOW = '2026-12-02T10:00:00.000Z';
+
+const agentDefinition: AgentDefinitionDocument = {
+  id: 'agent-def-1',
+  tenant_id: 'tenant-1',
+  slug: 'audit-worker',
+  display_name: '审计工作员',
+  version: 1,
+  role: 'worker',
+  status: 'active',
+  model_policy: { profile_ref: 'dev-profile', allowed_fallbacks: ['backup-profile'] },
+  region_access: [{ region_ref: 'region-1', access: 'task_only' }],
+  memory_policy: { read_scopes: ['task'], write_scope: 'task', max_context_items: 20 },
+  budget_policy: { max_model_cost: 100, max_steps: 10, max_active_tasks: 1 },
+};
 
 const blueprint: RegionBlueprintDocument = {
   blueprint_id: 'bp-1',
@@ -185,6 +200,7 @@ describe('published schemas', () => {
     expect(schemaNames()).toEqual(
       expect.arrayContaining([
         'EventEnvelope',
+        'AgentDefinition',
         'RegionBlueprint',
         'Capability',
         'PresenceSession',
@@ -204,6 +220,7 @@ describe('published schemas', () => {
 
   it('accepts a complete blueprint, capability, approval, decision and projection', () => {
     for (const [name, document] of [
+      ['AgentDefinition', agentDefinition],
       ['RegionBlueprint', blueprint],
       ['Capability', capability],
       ['Approval', approval],
@@ -217,6 +234,13 @@ describe('published schemas', () => {
       expect(result.problems, `${name}: ${result.problems.join('; ')}`).toEqual([]);
       expect(result.valid).toBe(true);
     }
+  });
+
+  it('rejects an agent definition without its memory policy', () => {
+    const { memory_policy: _memoryPolicy, ...withoutMemory } = agentDefinition;
+    const result = validateDocument('AgentDefinition', withoutMemory);
+    expect(result.valid).toBe(false);
+    expect(result.problems.some((problem) => problem.includes('memory_policy'))).toBe(true);
   });
 
   it('rejects a blueprint without its required governance sections', () => {

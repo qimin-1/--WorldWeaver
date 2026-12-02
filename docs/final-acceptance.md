@@ -86,8 +86,9 @@ production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.10 Acceptance report
 
-- Automated: `pnpm check` — 62 files / 780 tests (alerts, data-governance and semantic-component
-  cases included).
+- Automated: `pnpm check` — 63 files / 790 tests (alerts, data-governance, semantic components,
+  region presence, task creation, agent definition lifecycle, approval revoke and observation
+  freshness cases included).
 - Clean DB: 66 tables / 97 unique indexes / 62 CHECK; re-run refused.
 - Production: migration 0001 applied, service active, public health 200, both Playwright e2e passed.
 - **Not run / external-unverified**: real model key, real RSS feed, real SSH server control,

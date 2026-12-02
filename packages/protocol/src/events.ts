@@ -103,6 +103,8 @@ export interface RejectionData {
 
 /** Well-known event types (§38). Kept as constants so producers cannot typo silently. */
 export const AGENT_EVENTS = {
+  /** A draft exists but is not referenceable by instances until it is published (§39.1). */
+  definitionCreated: 'agent.definition_created',
   definitionPublished: 'agent.definition_published',
   instanceCreated: 'agent.instance_created',
   activated: 'agent.activated',
@@ -313,6 +315,13 @@ export const ALL_KNOWN_EVENT_TYPES: readonly string[] = [
   ...Object.values(CONTROL_EVENTS),
   ...Object.values(VAULT_EVENTS),
   ...Object.values(NODE_EVENTS),
+  ...Object.values(MODEL_EVENTS),
+  ...Object.values(OBSERVATION_EVENTS),
+  ...Object.values(MEMORY_EVENTS),
+  ...Object.values(KNOWLEDGE_EVENTS),
+  ...Object.values(OPTIMIZATION_EVENTS),
+  ...Object.values(FEEDBACK_EVENTS),
+  ...Object.values(VERIFICATION_EVENTS),
 ];
 
 /**

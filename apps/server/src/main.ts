@@ -25,11 +25,18 @@ import { Pool } from 'pg';
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from '@world-harness/identity';
 import {
   activeModelProfile,
+  createAgentDefinition,
   detectCrashedAgents,
+  getAgentDefinition,
+  listAgentDefinitions,
+  pauseInstance,
   profileModel,
+  publishAgentDefinition,
   readModelProfile,
   recoverCrashedAgent,
+  resumeInstance,
   switchModelProfile,
+  type AgentDefinitionPayload,
 } from '@world-harness/agents';
 import {
   describeConfig,
@@ -52,16 +59,27 @@ import {
 } from '@world-harness/events';
 import { buildWorldView, tasksInRegion } from '@world-harness/ui-projection';
 import { FilesystemBlobStore } from '@world-harness/artifacts';
-import { acknowledgeCancel, requestCancel, rollUpSubtasks } from '@world-harness/tasks';
+import {
+  acknowledgeCancel,
+  createTask,
+  requestCancel,
+  rollUpSubtasks,
+  type TaskBudget,
+} from '@world-harness/tasks';
 import {
   beginDrain,
   cancelDrain,
+  capacityForRegion,
+  closeSession,
   completeDrain,
   drainStatus,
+  enterRegion,
+  revokeSession as revokePresenceSession,
+  sessionsInRegion,
   suspendSessionsForTask,
 } from '@world-harness/regions';
 import { ProtocolError, newId, toErrorEnvelope, type EventEnvelope } from '@world-harness/protocol';
-import { decideApproval } from '@world-harness/policies';
+import { decideApproval, revokeApproval } from '@world-harness/policies';
 import {
   EncryptedFileSecretProvider,
   InMemorySecretProvider,
@@ -522,6 +540,169 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
+  // Pause/resume an agent instance (§8.5, §39.1). Pausing blocks new steps; it does not
+  // silently cancel an in-flight tool call — that is the task cancel path.
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>(
+    '/api/v1/agents/:id/pause',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+
+        const agent = await withTransaction(pool, async (_tx, client) => {
+          const tx = createTx(client);
+          const store = new EventStore(tx);
+          return pauseInstance(
+            tx,
+            async (eventType, data) => {
+              await store.append(
+                {
+                  tenant_id: identity.tenantId,
+                  event_type: eventType,
+                  occurred_at: new Date().toISOString(),
+                  received_at: new Date().toISOString(),
+                  source: { kind: 'user', id: identity.userId },
+                  subject: { kind: 'agent_instance', id: request.params.id },
+                  agent_instance_id: request.params.id,
+                  principal_id: identity.userId,
+                  sensitivity: 'internal',
+                  data,
+                },
+                newId(),
+              );
+            },
+            identity.tenantId,
+            request.params.id,
+            identity.userId,
+            request.body?.reason ?? 'paused by operator',
+          );
+        });
+
+        return { agent };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/api/v1/agents/:id/resume', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+
+      const agent = await withTransaction(pool, async (_tx, client) => {
+        const tx = createTx(client);
+        const store = new EventStore(tx);
+        return resumeInstance(
+          tx,
+          async (eventType, data) => {
+            await store.append(
+              {
+                tenant_id: identity.tenantId,
+                event_type: eventType,
+                occurred_at: new Date().toISOString(),
+                received_at: new Date().toISOString(),
+                source: { kind: 'user', id: identity.userId },
+                subject: { kind: 'agent_instance', id: request.params.id },
+                agent_instance_id: request.params.id,
+                principal_id: identity.userId,
+                sensitivity: 'internal',
+                data,
+              },
+              newId(),
+            );
+          },
+          identity.tenantId,
+          request.params.id,
+          identity.userId,
+        );
+      });
+
+      return { agent };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Agent definitions (§8.1, §39.1): draft creation and immutable publication
+  // -------------------------------------------------------------------------
+  app.get('/api/v1/agents/definitions', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      return { definitions: await listAgentDefinitions(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/agents/definitions/:id', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      const definition = await getAgentDefinition(db, identity.tenantId, request.params.id);
+      if (definition === null) {
+        return reply
+          .code(404)
+          .send({ error: { code: 'VALIDATION_FAILED', message: 'agent definition not found' } });
+      }
+      return definition;
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Body: { slug?: string; definition?: AgentDefinitionPayload };
+  }>('/api/v1/agents/definitions', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const body = request.body ?? {};
+      const definition = body.definition;
+      if (definition === undefined) {
+        throw new ProtocolError('VALIDATION_FAILED', 'definition payload is required');
+      }
+
+      const created = await withTransaction(pool, async (_tx, client) =>
+        createAgentDefinition(createTx(client), {
+          tenantId: identity.tenantId,
+          slug: body.slug ?? '',
+          definition,
+          createdBy: identity.userId,
+          nowMs: Date.now(),
+        }),
+      );
+      return reply.code(201).send({ definition: created });
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Params: { id: string };
+    Body: { definition?: AgentDefinitionPayload };
+  }>('/api/v1/agents/definitions/:id/publish', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+
+      const published = await withTransaction(pool, async (_tx, client) =>
+        publishAgentDefinition(createTx(client), {
+          tenantId: identity.tenantId,
+          definitionId: request.params.id,
+          ...(request.body?.definition === undefined
+            ? {}
+            : { definition: request.body.definition }),
+          publishedBy: identity.userId,
+          nowMs: Date.now(),
+        }),
+      );
+      return { definition: published };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   /**
    * Send a message to an agent.
    *
@@ -600,8 +781,383 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   );
 
   // -------------------------------------------------------------------------
+  // Region presence (§10.3, §29.2 `/regions/*`, §29.3 `POST /regions/{id}/enter`)
+  // -------------------------------------------------------------------------
+  app.post<{
+    Params: { id: string };
+    Body: {
+      task_id?: string;
+      agent_instance_id?: string;
+      purpose?: 'worker' | 'observer';
+      requested_capabilities?: string[];
+      data_scope?: Record<string, unknown>;
+      session_ttl_seconds?: number;
+    };
+  }>('/api/v1/regions/:id/enter', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+
+      const taskId = request.body?.task_id;
+      if (typeof taskId !== 'string' || taskId.length === 0) {
+        throw new ProtocolError('VALIDATION_FAILED', 'task_id is required to enter a region');
+      }
+      const purpose = request.body?.purpose ?? 'worker';
+      if (purpose !== 'worker' && purpose !== 'observer') {
+        throw new ProtocolError('VALIDATION_FAILED', 'purpose must be worker or observer');
+      }
+
+      const result = await withTransaction(pool, async (_tx, client) => {
+        const tx = createTx(client);
+
+        const [task] = await tx
+          .select()
+          .from(tables.tasks)
+          .where(and(eq(tables.tasks.tenantId, identity.tenantId), eq(tables.tasks.id, taskId)))
+          .limit(1);
+        if (task === undefined) {
+          throw new ProtocolError('VALIDATION_FAILED', `task ${taskId} does not exist`);
+        }
+        if (['succeeded', 'failed', 'cancelled', 'partially_succeeded'].includes(task.status)) {
+          throw new ProtocolError('VALIDATION_FAILED', `task is already ${task.status}`);
+        }
+
+        const allowedRegions = Array.isArray(task.allowedRegions)
+          ? (task.allowedRegions as string[])
+          : [];
+        if (allowedRegions.length > 0 && !allowedRegions.includes(request.params.id)) {
+          throw new ProtocolError('PERMISSION_DENIED', 'the task is not allowed in this region', {
+            details: { region_id: request.params.id, allowed_regions: allowedRegions },
+          });
+        }
+
+        const [region] = await tx
+          .select()
+          .from(tables.regions)
+          .where(
+            and(
+              eq(tables.regions.tenantId, identity.tenantId),
+              eq(tables.regions.id, request.params.id),
+            ),
+          )
+          .limit(1);
+        if (region === undefined) {
+          throw new ProtocolError(
+            'VALIDATION_FAILED',
+            `region ${request.params.id} does not exist`,
+          );
+        }
+
+        // The task pins an attempt; its agent is the natural principal. An explicit override is
+        // allowed for an observer session, but it must still be an instance of this tenant.
+        let agentInstanceId = request.body?.agent_instance_id;
+        if (agentInstanceId === undefined && task.currentAttemptId !== null) {
+          const [attempt] = await tx
+            .select({ agentInstanceId: tables.taskAttempts.agentInstanceId })
+            .from(tables.taskAttempts)
+            .where(
+              and(
+                eq(tables.taskAttempts.tenantId, identity.tenantId),
+                eq(tables.taskAttempts.id, task.currentAttemptId),
+              ),
+            )
+            .limit(1);
+          agentInstanceId = attempt?.agentInstanceId ?? undefined;
+        }
+        if (agentInstanceId === undefined || agentInstanceId.length === 0) {
+          throw new ProtocolError(
+            'VALIDATION_FAILED',
+            'agent_instance_id is required when the task has no assigned attempt',
+          );
+        }
+        const [agent] = await tx
+          .select({ id: tables.agentInstances.id })
+          .from(tables.agentInstances)
+          .where(
+            and(
+              eq(tables.agentInstances.tenantId, identity.tenantId),
+              eq(tables.agentInstances.id, agentInstanceId),
+            ),
+          )
+          .limit(1);
+        if (agent === undefined) {
+          throw new ProtocolError(
+            'VALIDATION_FAILED',
+            `agent instance ${agentInstanceId} does not exist`,
+          );
+        }
+
+        const taskCapabilities = Array.isArray(task.allowedCapabilities)
+          ? (task.allowedCapabilities as string[])
+          : [];
+        const requested = request.body?.requested_capabilities ?? taskCapabilities;
+        if (requested.length === 0) {
+          throw new ProtocolError('VALIDATION_FAILED', 'the task allows no capabilities');
+        }
+        const outsideTask = requested.filter(
+          (capability) => taskCapabilities.length > 0 && !taskCapabilities.includes(capability),
+        );
+        if (outsideTask.length > 0) {
+          throw new ProtocolError(
+            'PERMISSION_DENIED',
+            'requested capabilities are outside the task allowance',
+            { details: { outside_task: outsideTask } },
+          );
+        }
+
+        // A deployed region version is the declared capability set. Regions that predate a
+        // deployment fall back to the task allowance rather than inventing capabilities.
+        const [version] = await tx
+          .select({ bundle: tables.regionVersions.bundle })
+          .from(tables.regionVersions)
+          .where(
+            and(
+              eq(tables.regionVersions.tenantId, identity.tenantId),
+              eq(tables.regionVersions.regionId, request.params.id),
+            ),
+          )
+          .orderBy(desc(tables.regionVersions.versionNo))
+          .limit(1);
+        const bundleCapabilities =
+          version !== undefined &&
+          version.bundle !== null &&
+          typeof version.bundle === 'object' &&
+          Array.isArray((version.bundle as { capabilities?: unknown }).capabilities)
+            ? (version.bundle as { capabilities: string[] }).capabilities
+            : [];
+        const regionCapabilities =
+          bundleCapabilities.length > 0 ? bundleCapabilities : taskCapabilities;
+
+        const [policy] = await tx
+          .select({ currentVersion: tables.policies.currentVersion })
+          .from(tables.policies)
+          .where(eq(tables.policies.tenantId, identity.tenantId))
+          .orderBy(desc(tables.policies.currentVersion))
+          .limit(1);
+
+        const nowMs = Date.now();
+        const declaredCapacity = await capacityForRegion(tx, identity.tenantId, request.params.id, {
+          max_workers: config.regions.defaultMaxWorkers,
+          max_observers: config.regions.defaultMaxObservers,
+          session_ttl_seconds: config.regions.defaultSessionTtlSeconds,
+        });
+        const sessionTtlSeconds =
+          request.body?.session_ttl_seconds === undefined
+            ? Math.min(declaredCapacity.session_ttl_seconds, config.sessions.maxTtlSeconds)
+            : Math.min(
+                Math.max(1, Math.floor(request.body.session_ttl_seconds)),
+                config.sessions.maxTtlSeconds,
+              );
+        const capacity = { ...declaredCapacity, session_ttl_seconds: sessionTtlSeconds };
+
+        const session = await enterRegion(tx, {
+          tenantId: identity.tenantId,
+          regionId: request.params.id,
+          agentInstanceId,
+          taskId,
+          purpose,
+          requestedCapabilities: requested,
+          regionCapabilities,
+          dataScope: request.body?.data_scope ?? {},
+          capacity,
+          policyVersion: policy?.currentVersion ?? 1,
+          taskDeadlineMs: nowMs + capacity.session_ttl_seconds * 1000,
+          nowMs,
+        });
+
+        return {
+          presence_session_id: session.id,
+          region_id: session.regionId,
+          task_id: session.taskId,
+          agent_instance_id: session.agentInstanceId,
+          purpose: session.purpose,
+          status: 'active',
+          allowed_capabilities: session.allowedCapabilities,
+          expires_at: session.expiresAt,
+        };
+      });
+
+      return reply.code(201).send(result);
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Params: { id: string };
+    Body: { session_id?: string; reason?: string };
+  }>('/api/v1/regions/:id/leave', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+
+      const sessionId = request.body?.session_id;
+      if (typeof sessionId !== 'string' || sessionId.length === 0) {
+        throw new ProtocolError('VALIDATION_FAILED', 'session_id is required');
+      }
+
+      const result = await withTransaction(pool, async (_tx, client) => {
+        const tx = createTx(client);
+        const [session] = await tx
+          .select({ status: tables.presenceSessions.status })
+          .from(tables.presenceSessions)
+          .where(
+            and(
+              eq(tables.presenceSessions.tenantId, identity.tenantId),
+              eq(tables.presenceSessions.id, sessionId),
+              eq(tables.presenceSessions.regionId, request.params.id),
+            ),
+          )
+          .limit(1);
+        if (session === undefined) {
+          throw new ProtocolError('VALIDATION_FAILED', 'presence session does not exist');
+        }
+
+        if (request.body?.reason !== undefined && request.body.reason.trim().length > 0) {
+          const revoked = await revokePresenceSession(
+            tx,
+            identity.tenantId,
+            sessionId,
+            request.body.reason,
+          );
+          return { left: revoked, session_id: sessionId, status: 'revoked' };
+        }
+
+        await closeSession(tx, identity.tenantId, sessionId);
+        return { left: true, session_id: sessionId, status: 'closed' };
+      });
+
+      return result;
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Params: { id: string; sessionId: string };
+    Body: { reason?: string };
+  }>('/api/v1/regions/:id/sessions/:sessionId/revoke', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+
+      const revoked = await withTransaction(pool, async (_tx, client) =>
+        revokePresenceSession(
+          createTx(client),
+          identity.tenantId,
+          request.params.sessionId,
+          request.body?.reason ?? 'revoked by operator',
+        ),
+      );
+      return { revoked, session_id: request.params.sessionId };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/regions/:id/capacity', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      const result = await withTransaction(pool, async (_tx, client) => {
+        const tx = createTx(client);
+        const [region] = await tx
+          .select({ id: tables.regions.id })
+          .from(tables.regions)
+          .where(
+            and(
+              eq(tables.regions.tenantId, identity.tenantId),
+              eq(tables.regions.id, request.params.id),
+            ),
+          )
+          .limit(1);
+        if (region === undefined) {
+          throw new ProtocolError('VALIDATION_FAILED', 'region does not exist');
+        }
+
+        const sessions = await sessionsInRegion(tx, identity.tenantId, request.params.id);
+        const capacity = await capacityForRegion(tx, identity.tenantId, request.params.id, {
+          max_workers: config.regions.defaultMaxWorkers,
+          max_observers: config.regions.defaultMaxObservers,
+          session_ttl_seconds: config.regions.defaultSessionTtlSeconds,
+        });
+        return {
+          region_id: request.params.id,
+          workers: sessions.filter((session) => session.purpose === 'worker').length,
+          observers: sessions.filter((session) => session.purpose === 'observer').length,
+          max_workers: capacity.max_workers,
+          max_observers: capacity.max_observers,
+          sessions,
+        };
+      });
+      return result;
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // Tasks
   // -------------------------------------------------------------------------
+  app.post<{
+    Body: {
+      title?: string;
+      goal?: string;
+      allowed_regions?: string[];
+      allowed_capabilities?: string[];
+      completion_criteria?: string[];
+      budget?: TaskBudget;
+      priority?: number;
+      parent_task_id?: string;
+      data_scope?: Record<string, unknown>;
+      idempotency?: { key?: string; window_seconds?: number };
+      idempotency_key?: string;
+      idempotency_window_seconds?: number;
+      queue?: boolean;
+    };
+  }>('/api/v1/tasks', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const body = request.body ?? {};
+
+      const idempotency =
+        body.idempotency !== undefined && typeof body.idempotency.key === 'string'
+          ? {
+              key: body.idempotency.key,
+              windowSeconds: body.idempotency.window_seconds ?? 0,
+            }
+          : typeof body.idempotency_key === 'string'
+            ? {
+                key: body.idempotency_key,
+                windowSeconds: body.idempotency_window_seconds ?? 0,
+              }
+            : undefined;
+
+      const result = await withTransaction(pool, async (_tx, client) =>
+        createTask(createTx(client), {
+          tenantId: identity.tenantId,
+          title: body.title ?? '',
+          goal: body.goal ?? '',
+          createdBy: identity.userId,
+          allowedRegions: body.allowed_regions ?? [],
+          allowedCapabilities: body.allowed_capabilities ?? [],
+          completionCriteria: body.completion_criteria ?? [],
+          budget: body.budget ?? { max_model_cost: config.models.defaultTaskBudgetMinor },
+          priority: body.priority ?? 0,
+          ...(body.parent_task_id === undefined ? {} : { parentTaskId: body.parent_task_id }),
+          ...(body.data_scope === undefined ? {} : { dataScope: body.data_scope }),
+          ...(idempotency === undefined ? {} : { idempotency }),
+          ...(body.queue === undefined ? {} : { queue: body.queue }),
+          nowMs: Date.now(),
+        }),
+      );
+
+      return reply.code(result.deduplicated ? 200 : 201).send({ task: result });
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   app.get<{ Querystring: { status?: string; limit?: string } }>(
     '/api/v1/tasks',
     async (request, reply) => {
@@ -893,6 +1449,76 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return fail(reply, err);
     }
   });
+
+  // A single approval, re-read from the server. The list is a summary; the decision screen
+  // must not approve from a cached preview (§39.4 "预览详情从服务端重新获取").
+  app.get<{ Params: { id: string } }>('/api/v1/approvals/:id', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      const [approval] = await db
+        .select()
+        .from(tables.approvals)
+        .where(
+          and(
+            eq(tables.approvals.tenantId, identity.tenantId),
+            eq(tables.approvals.id, request.params.id),
+          ),
+        )
+        .limit(1);
+      if (approval === undefined) {
+        return reply
+          .code(404)
+          .send({ error: { code: 'VALIDATION_FAILED', message: 'approval not found' } });
+      }
+      return {
+        approval: {
+          approval_id: approval.id,
+          task_id: approval.taskId,
+          task_attempt_id: approval.taskAttemptId,
+          capability: approval.capabilityName,
+          risk: approval.risk,
+          preview: approval.preview,
+          proposal_hash: approval.proposalHash,
+          expires_at: approval.expiresAt.toISOString(),
+          status: approval.status,
+          version: approval.version,
+        },
+      };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>(
+    '/api/v1/approvals/:id/revoke',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+
+        const revoked = await withTransaction(pool, async (_tx, client) =>
+          revokeApproval(createTx(client), {
+            tenantId: identity.tenantId,
+            approvalId: request.params.id,
+            actorId: identity.userId,
+            reason: request.body?.reason ?? 'revoked by operator',
+            nowMs: Date.now(),
+          }),
+        );
+        if (!revoked) {
+          return reply.code(409).send({
+            error: {
+              code: 'VALIDATION_FAILED',
+              message: 'approval is missing or no longer revocable',
+            },
+          });
+        }
+        return { revoked: true, approval_id: request.params.id };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // Vault (§23, §49.7) — metadata only; there is no route that returns material

@@ -4,6 +4,7 @@
 
 export {
   DEFAULT_CAPACITY,
+  capacityForRegion,
   enterRegion,
   assertSessionUsable,
   revokeSession,

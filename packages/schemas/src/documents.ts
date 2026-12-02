@@ -103,6 +103,84 @@ export const EVENT_ENVELOPE: JsonSchema = object(
 );
 
 // ---------------------------------------------------------------------------
+// §37.1 AgentDefinition
+// ---------------------------------------------------------------------------
+
+/**
+ * The published definition document. `version` is the immutable version an instance pins;
+ * the mutable `agent_definitions` row only records the highest published number.
+ */
+export const AGENT_DEFINITION: JsonSchema = {
+  type: 'object',
+  properties: {
+    id: ID,
+    tenant_id: ID,
+    slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9.-]*$' },
+    display_name: { type: 'string', minLength: 1 },
+    version: { type: 'integer', minimum: 1 },
+    role: {
+      type: 'string',
+      enum: [
+        'general_manager',
+        'region_manager',
+        'worker',
+        'npc',
+        'observer',
+        'verifier',
+        'archivist',
+        'region_creator',
+        'optimizer',
+      ],
+    },
+    status: { type: 'string', enum: ['draft', 'active', 'paused', 'archived'] },
+    model_policy: { $ref: '#/$defs/ModelPolicy' },
+    region_access: { type: 'array', items: { $ref: '#/$defs/RegionAccess' } },
+    memory_policy: { $ref: '#/$defs/MemoryPolicy' },
+    budget_policy: { $ref: '#/$defs/BudgetPolicy' },
+    trigger_policy: { type: 'object' },
+    persona_artifact_ref: { type: ['string', 'null'] },
+  },
+  required: [
+    'id',
+    'tenant_id',
+    'slug',
+    'version',
+    'role',
+    'status',
+    'model_policy',
+    'memory_policy',
+    'budget_policy',
+  ],
+  additionalProperties: false,
+  $defs: {
+    ModelPolicy: object({ profile_ref: ID, allowed_fallbacks: stringArray() }, ['profile_ref']),
+    RegionAccess: object(
+      {
+        region_ref: ID,
+        access: { type: 'string', enum: ['deny', 'observe', 'task_only', 'manage'] },
+      },
+      ['region_ref', 'access'],
+    ),
+    MemoryPolicy: object(
+      {
+        read_scopes: stringArray(),
+        write_scope: ID,
+        max_context_items: { type: 'integer', minimum: 0 },
+      },
+      ['read_scopes', 'write_scope'],
+    ),
+    BudgetPolicy: object(
+      {
+        max_model_cost: { type: 'number', minimum: 0 },
+        max_steps: { type: 'integer', minimum: 1 },
+        max_active_tasks: { type: 'integer', minimum: 0 },
+      },
+      [],
+    ),
+  },
+};
+
+// ---------------------------------------------------------------------------
 // §37.2 RegionBlueprint
 // ---------------------------------------------------------------------------
 
@@ -732,6 +810,7 @@ export const WORLD_LAYOUT: JsonSchema = object(
 
 export const SCHEMAS = {
   EventEnvelope: EVENT_ENVELOPE,
+  AgentDefinition: AGENT_DEFINITION,
   RegionBlueprint: REGION_BLUEPRINT,
   Capability: CAPABILITY,
   PresenceSession: PRESENCE_SESSION,
