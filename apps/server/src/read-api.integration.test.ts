@@ -1249,6 +1249,46 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(after.json()).toMatchObject({ approval: { status: 'revoked' } });
   });
 
+  it('suspends active presence sessions when the world is stopped', async () => {
+    const cookie = await login();
+    const sessionId = newId();
+    await db.insert(tables.presenceSessions).values({
+      id: sessionId,
+      tenantId,
+      agentInstanceId: newId(),
+      taskId: newId(),
+      regionId,
+      purpose: 'worker',
+      status: 'active',
+      allowedCapabilities: ['code.task.execute.v1'],
+      dataScope: {},
+      policyVersion: 1,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    const stopped = await app.inject({
+      method: 'POST',
+      url: '/api/v1/control/stop',
+      headers: { cookie },
+      payload: { reason: 'test global stop' },
+    });
+    expect(stopped.statusCode, stopped.body).toBe(200);
+    expect(stopped.json()).toMatchObject({ stopped: true, suspended_sessions: 1 });
+
+    const [session] = await db
+      .select()
+      .from(tables.presenceSessions)
+      .where(eq(tables.presenceSessions.id, sessionId));
+    expect(session!.status).toBe('suspended');
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/control/resume',
+      headers: { cookie },
+      payload: { reason: 'test cleanup' },
+    });
+  });
+
   it('keeps the tenant boundary on every list', async () => {
     const cookie = await login();
     const other = await ensureBootstrap(db, {

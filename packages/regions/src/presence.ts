@@ -572,6 +572,31 @@ export async function expireElapsedSessions(
 }
 
 /**
+ * Suspend every active session in a tenant for a global stop (§47.10).
+ *
+ * The global stop must stop new tool calls, not just new tasks. A session that stays `active`
+ * would let an already-running agent keep calling tools after the user pressed stop.
+ */
+export async function suspendAllSessions(
+  tx: Tx,
+  tenantId: string,
+  reason: string,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  const rows = await tx
+    .update(tables.presenceSessions)
+    .set({ status: 'suspended', revocationReason: reason, updatedAt: new Date(nowMs) })
+    .where(
+      and(
+        eq(tables.presenceSessions.tenantId, tenantId),
+        eq(tables.presenceSessions.status, 'active'),
+      ),
+    )
+    .returning({ id: tables.presenceSessions.id });
+  return rows.length;
+}
+
+/**
  * Suspend every active session for a task (§30.4).
  *
  * Used when a running task is asked to stop: the session is not revoked yet (the in-flight call has

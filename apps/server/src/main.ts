@@ -76,6 +76,7 @@ import {
   enterRegion,
   revokeSession as revokePresenceSession,
   sessionsInRegion,
+  suspendAllSessions,
   suspendSessionsForTask,
 } from '@world-harness/regions';
 import { ProtocolError, newId, toErrorEnvelope, type EventEnvelope } from '@world-harness/protocol';
@@ -1839,6 +1840,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const identity = requireIdentity(await identityOf(request));
       requireRole(identity, 'operator');
 
+      let suspendedSessions = 0;
       await withTransaction(pool, async (_tx, client) => {
         const tx = createTx(client);
         const store = new EventStore(tx);
@@ -1868,9 +1870,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             occurredAt: new Date().toISOString(),
           },
         );
+        suspendedSessions = await suspendAllSessions(
+          tx,
+          identity.tenantId,
+          request.body?.reason ?? 'global stop',
+        );
       });
 
-      return { ok: true, stopped: true };
+      return { ok: true, stopped: true, suspended_sessions: suspendedSessions };
     } catch (err) {
       return fail(reply, err);
     }

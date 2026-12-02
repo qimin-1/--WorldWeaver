@@ -11,6 +11,7 @@ export {
   closeSession,
   expireElapsedSessions,
   sessionsInRegion,
+  suspendAllSessions,
   suspendSessionsForTask,
   type RegionCapacity,
   type PresencePurpose,

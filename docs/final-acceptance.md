@@ -86,7 +86,7 @@ production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.10 Acceptance report
 
-- Automated: `pnpm check` — 63 files / 790 tests (alerts, data-governance, semantic components,
+- Automated: `pnpm check` — 63 files / 791 tests (alerts, data-governance, semantic components,
   region presence, task creation, agent definition lifecycle, approval revoke and observation
   freshness cases included).
 - Clean DB: 66 tables / 97 unique indexes / 62 CHECK; re-run refused.
