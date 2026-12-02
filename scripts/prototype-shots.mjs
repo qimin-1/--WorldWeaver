@@ -1,6 +1,6 @@
 /* global fetch */
 /**
- * Browser acceptance shots for the 2.5D homepage prototype.
+ * Browser acceptance shots for the production 2.5D home page.
  *
  * Usage:
  *   WH_PROTOTYPE_BASE=https://... WH_ADMIN_USER=... WH_ADMIN_PASSWORD=... node scripts/prototype-shots.mjs
@@ -60,7 +60,7 @@ async function shoot(name, width, height, interact) {
   });
   page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
 
-  await page.goto(`${BASE}/prototype.html`, { waitUntil: 'networkidle' });
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(2200);
 
   const canvas = await page.locator('canvas').count();
@@ -74,7 +74,7 @@ async function shoot(name, width, height, interact) {
     await page.waitForTimeout(700);
   }
 
-  const file = resolve(OUT, `wwos-home-prototype-${name}.png`);
+  const file = resolve(OUT, `wwos-home-2.5d-${name}.png`);
   await page.screenshot({ path: file, fullPage: false });
   console.log(
     `${name}: canvas=${canvas} fallback=${fallback} readout=${JSON.stringify(regions.trim())} file=${file}`,
@@ -124,7 +124,7 @@ await shoot('390', 390, 844);
     { name: 'wh_session', value: session, domain: new URL(BASE).hostname, path: '/' },
   ]);
   const page = await context.newPage();
-  await page.goto(`${BASE}/prototype.html`, { waitUntil: 'networkidle' });
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(1800);
 
   const host = page.locator('.scene-canvas');

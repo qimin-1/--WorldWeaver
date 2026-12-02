@@ -45,7 +45,8 @@ try {
   await page.getByRole('button', { name: /待审批/ }).waitFor({ state: 'visible' });
 
   // --- list view -----------------------------------------------------------
-  await page.getByRole('button', { name: '列表视角' }).click();
+  await page.getByRole('button', { name: '更多功能' }).click();
+  await page.getByRole('menuitem', { name: '列表视角' }).click();
   const agentRows = page.locator('.list .row.agent');
   await agentRows.first().waitFor({ state: 'visible', timeout: 15_000 });
   const rowCount = await agentRows.count();
@@ -57,7 +58,7 @@ try {
 
   // --- inspect -------------------------------------------------------------
   await firstRow.click();
-  const panel = page.locator('.panel-body');
+  const panel = page.locator('.dock');
   await panel.waitFor({ state: 'visible' });
 
   const panelText = await panel.innerText();

@@ -1,9 +1,9 @@
-# 织界首页 2.5D 世界场景 — 设计稿与交互原型
+# 织界首页 2.5D 世界场景 — 设计稿与正式实现
 
-状态：**设计评审原型**。正式 `App.vue` / `TopBar.vue` / `WorldMap.vue` 尚未替换；确认方向后再迁移。
+状态：**已替换正式首页**。`/` 使用本场景；`/prototype.html` 保留为同一实现的设计存档入口。
 
-预览：部署后的 `/prototype.html`（地址由评审环境提供，登录后进入）
-代码入口：`apps/web/prototype.html` → `apps/web/src/prototype/`
+预览：部署后的 `/`（地址由评审环境提供，登录后进入）
+代码入口：`apps/web/src/App.vue` → `PrototypeApp` → `components/WorldMap.vue` / `TopBar.vue` / `InspectorDock.vue`
 
 ## 1. 设计判断
 
@@ -75,29 +75,29 @@
 
 ## 6. 验收截图
 
-| 文件                                              | 视口     | 内容                                |
-| ------------------------------------------------- | -------- | ----------------------------------- |
-| `docs/evidence/wwos-home-prototype-1440.png`      | 1440×900 | 默认首页，3 区域 / 4 Agent 真实投影 |
-| `docs/evidence/wwos-home-prototype-1440-dock.png` | 1440×900 | 点击“编码助手”后的 Agent 浮层与对话 |
-| `docs/evidence/wwos-home-prototype-1440-task.png` | 1440×900 | 从 Agent 进入任务后的工具活动时间线 |
-| `docs/evidence/wwos-home-prototype-1024.png`      | 1024×768 | 平板布局                            |
-| `docs/evidence/wwos-home-prototype-390.png`       | 390×844  | 手机交错单列布局                    |
+| 文件                                             | 视口     | 内容                                |
+| ------------------------------------------------ | -------- | ----------------------------------- |
+| `docs/evidence/wwos-home-2.5d-1440.png`          | 1440×900 | 正式首页，3 区域 / 4 Agent 真实投影 |
+| `docs/evidence/wwos-home-2.5d-1440-dock.png`     | 1440×900 | 点击“编码助手”后的 Agent 浮层与对话 |
+| `docs/evidence/wwos-home-2.5d-1440-task.png`     | 1440×900 | 从 Agent 进入任务后的工具活动时间线 |
+| `docs/evidence/wwos-home-2.5d-1024.png`          | 1024×768 | 平板布局                            |
+| `docs/evidence/wwos-home-2.5d-390.png`           | 390×844  | 手机交错单列布局                    |
+| `docs/evidence/mobile-approval-2.5d-390x844.png` | 390×844  | 正式移动端审批 e2e 截图             |
+| `docs/evidence/agent-chat-2.5d-1280x800.png`     | 1280×800 | 正式 Agent 列表→对话 e2e 截图       |
 
-截图由 `scripts/prototype-shots.mjs` 生成：脚本通过真实登录 API 取得会话 Cookie，再打开真实投影页面；控制台错误为 0，WebGL canvas 正常，未使用 mock 投影。
+截图由 `scripts/prototype-shots.mjs` 生成：脚本通过真实登录 API 取得会话 Cookie，再打开正式 `/` 页面；控制台错误为 0，WebGL canvas 正常，未使用 mock 投影。脚本同时断言缩放和平移确实改变相机。
 
-## 7. 待确认后的正式迁移
+## 7. 正式迁移（已完成）
 
-确认这版方向后，才会：
-
-1. 把 `WorldScene.vue` 替换 `WorldMap.vue`，保留现有 list fallback 与点击选择语义；
-2. 把 `PrototypeTopBar.vue` 的层级迁移到 `TopBar.vue`；
-3. 把 `App.vue` 的网格侧栏改为按需浮层 Inspector；
-4. 保留 `store.ts`、API、WebSocket、权限与停止逻辑不变；
+1. `WorldScene` 成为正式 `WorldMap` 的实现，地图/列表两种视图都保留，列表视图继续供键盘和读屏使用；
+2. 新版层级成为正式 `TopBar`；“更多”里保留列表视角、适应世界、减少动画、创建、设备和退出；
+3. `App` 改为全屏地图 + 按需浮层 Inspector，旧网格侧栏移除；
+4. `store.ts`、API、WebSocket、权限与停止逻辑保持不变；
 5. 重新跑移动端审批/Agent chat 两个正式 e2e，并补 1440/1024/390 截图。
 
 ## 8. 已知边界
 
-- 原型展示的是当前生产投影的 3 个区域 / 4 个 Agent；没有为“好看”插入假区域或假用户。
+- 正式页面展示当前生产投影的 3 个区域 / 4 个 Agent；没有为“好看”插入假区域或假用户。
 - 区域数超过 6 时使用网格布局；超过 20 时需要再评估标签密度和聚合策略。
 - 目前只验证 Chrome/Chromium 的 WebGL；Safari/Firefox 的 WebGL 差异尚未截图验收。
-- 屏幕阅读器无法读取 canvas 内的对象；正式迁移时需要补一个与投影同步的可聚焦对象列表（现有 list mode 可作为基础）。
+- canvas 内的对象不可被读屏直接读取；顶栏“更多 → 列表视角”提供同一投影的可聚焦列表，正式 e2e 已覆盖列表→Agent 对话路径。

@@ -40,6 +40,12 @@ async function signOut(): Promise<void> {
   await worldStore.logout();
 }
 
+function toggleList(): void {
+  menuOpen.value = false;
+  worldStore.closePanels();
+  worldStore.toggleListMode();
+}
+
 function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): void {
   menuOpen.value = false;
   if (panel === 'approvals') worldStore.toggleApprovals();
@@ -52,20 +58,25 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
 
 <template>
   <header class="top">
-    <a class="brand" href="/" aria-label="返回正式控制台">
+    <div class="brand" aria-label="织界 World Harness">
       <span class="brand-mark" aria-hidden="true"> <i></i><i></i><i></i> </span>
       <span class="brand-copy">
         <strong>织界</strong>
         <small>WORLD HARNESS</small>
       </span>
-    </a>
+    </div>
 
     <nav class="nav" aria-label="主导航">
       <button class="nav-item active" aria-current="page">
         <ProtoIcon name="world" :size="15" />
         <span>世界</span>
       </button>
-      <button class="nav-item" :class="{ attention: approvals > 0 }" @click="open('approvals')">
+      <button
+        class="nav-item"
+        :class="{ attention: approvals > 0 }"
+        :aria-label="`待审批，${approvals} 个`"
+        @click="open('approvals')"
+      >
         <ProtoIcon name="check" :size="15" />
         <span>审批</span>
         <b v-if="approvals > 0" class="badge">{{ approvals }}</b>
@@ -143,11 +154,14 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
       <button role="menuitem" @click="emit('fit')">
         <ProtoIcon name="fit" :size="15" /> 适应世界
       </button>
+      <button role="menuitem" @click="toggleList">
+        <ProtoIcon :name="state.listMode ? 'world' : 'layers'" :size="15" />
+        {{ state.listMode ? '地图视角' : '列表视角' }}
+      </button>
       <button role="menuitem" @click="worldStore.toggleMotion()">
         <ProtoIcon name="pulse" :size="15" /> {{ state.reduceMotion ? '开启动画' : '减少动画' }}
       </button>
       <div class="menu-rule"></div>
-      <a class="menu-link" href="/"> <ProtoIcon name="arrow" :size="15" /> 返回正式控制台 </a>
       <button role="menuitem" class="menu-danger" @click="signOut">
         <ProtoIcon name="user" :size="15" /> 退出登录
       </button>

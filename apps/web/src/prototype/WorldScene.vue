@@ -73,6 +73,11 @@ const state = worldStore.state;
 const hasRegions = computed(() => (state.view?.world.regions.length ?? 0) > 0);
 const regionCount = computed(() => state.view?.world.regions.length ?? 0);
 const agentCount = computed(() => state.view?.world.agents.length ?? 0);
+const visibleRegions = computed(() => state.view?.world.regions ?? []);
+
+function hexColour(value: number): string {
+  return `#${value.toString(16).padStart(6, '0')}`;
+}
 
 let app: Application | null = null;
 let ready = false;
@@ -1246,11 +1251,86 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="scene">
-    <div ref="host" class="scene-canvas" aria-hidden="true"></div>
-    <div class="scene-vignette" aria-hidden="true"></div>
+  <div class="scene" :class="{ 'list-mode': state.listMode }">
+    <div v-if="state.listMode" class="list p-scroll">
+      <div class="list-inner">
+        <header class="list-head">
+          <p class="eyebrow p-mono">WORLD PROJECTION · LIST</p>
+          <h2>世界对象</h2>
+          <p>同一份投影的可访问视图。对象选择、权限和详情与地图一致。</p>
+        </header>
 
-    <div class="zoom-cluster" role="group" aria-label="地图缩放">
+        <div v-if="visibleRegions.length === 0" class="list-empty">
+          还没有区域。到「创建」面板创建第一个区域。
+        </div>
+
+        <article
+          v-for="region in visibleRegions"
+          :key="region.region_id"
+          class="row region"
+          :class="{ selected: state.selectedRegionId === region.region_id }"
+          tabindex="0"
+          role="button"
+          @click="worldStore.selectRegion(region.region_id)"
+          @keydown.enter="worldStore.selectRegion(region.region_id)"
+        >
+          <div class="row-main">
+            <h3>{{ region.display_name }}</h3>
+            <p class="row-meta p-mono">
+              {{ region.slug }} · {{ label(region.kind) }} · {{ label(region.state) }}
+            </p>
+          </div>
+          <div class="row-stats">
+            <span class="list-chip">
+              <i
+                :style="{ background: hexColour(healthColour(region.health)) }"
+                aria-hidden="true"
+              ></i>
+              {{ label(region.health) }}
+            </span>
+            <span class="list-chip p-mono"
+              >{{ region.worker_count }} 执行 / {{ region.observer_count }} 观察</span
+            >
+            <span class="list-chip p-mono">{{ region.running_tasks }} 任务</span>
+          </div>
+        </article>
+
+        <h3 class="list-section">智能体</h3>
+        <div
+          v-for="agent in state.view?.world.agents ?? []"
+          :key="agent.agent_instance_id"
+          class="row agent"
+          :class="{ selected: state.selectedAgentId === agent.agent_instance_id }"
+          tabindex="0"
+          role="button"
+          @click="worldStore.selectAgent(agent.agent_instance_id)"
+          @keydown.enter="worldStore.selectAgent(agent.agent_instance_id)"
+        >
+          <div class="agent-main">
+            <span
+              class="activity-dot"
+              :style="{ background: hexColour(ACTIVITY_COLOUR[agent.activity] ?? PALETTE.dim) }"
+              aria-hidden="true"
+            ></span>
+            <div>
+              <h3>
+                {{ agent.display_name }} <span class="faint">· {{ label(agent.role) }}</span>
+              </h3>
+              <p class="row-meta">
+                {{ agent.task_title ?? '无任务'
+                }}<span v-if="agent.current_step"> · {{ agent.current_step }}</span>
+              </p>
+            </div>
+          </div>
+          <span class="list-chip">{{ label(agent.activity) }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div v-show="!state.listMode" ref="host" class="scene-canvas" aria-hidden="true"></div>
+    <div v-if="!state.listMode" class="scene-vignette" aria-hidden="true"></div>
+
+    <div v-if="!state.listMode" class="zoom-cluster" role="group" aria-label="地图缩放">
       <button class="zoom-btn" title="放大" aria-label="放大" @click="zoomIn">
         <span aria-hidden="true">+</span>
       </button>
@@ -1262,24 +1342,24 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div class="scene-legend" role="note">
+    <div v-if="!state.listMode" class="scene-legend" role="note">
       <span><i class="legend-building" aria-hidden="true"></i>建筑 = 区域</span>
       <span><i class="legend-agent" aria-hidden="true"></i>角色 = 智能体</span>
       <span><i class="legend-link" aria-hidden="true"></i>光线 = 真实跨区在场</span>
     </div>
 
-    <div v-if="!hasRegions" class="scene-empty">
+    <div v-if="!hasRegions && !state.listMode" class="scene-empty">
       <p class="eyebrow">WORLD PROJECTION · EMPTY</p>
       <h2>世界还没有区域</h2>
       <p>投影已连接。创建第一个区域后，建筑、角色和跨区光线会从这里长出来。</p>
       <button class="empty-action" @click="worldStore.toggleCreator()">打开区域创造区</button>
     </div>
 
-    <p v-if="canvasFailed" class="scene-fallback" role="status">
+    <p v-if="canvasFailed && !state.listMode" class="scene-fallback" role="status">
       浏览器未能启动 WebGL 画布。世界投影仍然可用；请刷新或使用正式列表视图。
     </p>
 
-    <p class="scene-readout p-mono" aria-hidden="true">
+    <p v-if="!state.listMode" class="scene-readout p-mono" aria-hidden="true">
       {{ regionCount }} REGIONS · {{ agentCount }} AGENTS
     </p>
   </div>
@@ -1297,9 +1377,155 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
+.scene.list-mode {
+  cursor: default;
+}
+
 .scene-canvas {
   position: absolute;
   inset: 0;
+}
+
+.list {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  padding: 78px 24px 28px;
+  background:
+    radial-gradient(70% 50% at 50% 0%, rgba(85, 230, 176, 0.05), transparent 70%),
+    rgba(4, 14, 18, 0.97);
+}
+
+.list-inner {
+  width: min(920px, 100%);
+  margin: 0 auto;
+  display: grid;
+  gap: 10px;
+  padding-bottom: 30px;
+}
+
+.list-head {
+  margin: 4px 0 10px;
+}
+
+.list-head .eyebrow {
+  margin: 0 0 6px;
+  color: var(--p-mint);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+}
+
+.list-head h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.01em;
+}
+
+.list-head p:last-child {
+  margin: 5px 0 0;
+  color: var(--p-dim);
+  font-size: 12px;
+}
+
+.list-section {
+  margin: 18px 0 2px;
+  color: var(--p-faint);
+  font-family: var(--p-mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.list-empty {
+  padding: 26px;
+  border: 1px dashed rgba(139, 198, 203, 0.18);
+  border-radius: 12px;
+  color: var(--p-dim);
+  text-align: center;
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 15px;
+  border: 1px solid rgba(139, 198, 203, 0.14);
+  border-radius: 11px;
+  background: rgba(8, 27, 34, 0.72);
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease;
+}
+
+.row:hover {
+  border-color: rgba(85, 230, 176, 0.32);
+  background: rgba(12, 38, 46, 0.82);
+}
+
+.row.selected {
+  border-color: rgba(85, 230, 176, 0.55);
+  background: rgba(13, 44, 49, 0.9);
+}
+
+.row h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.row h3 .faint {
+  color: var(--p-faint);
+  font-weight: 400;
+}
+
+.row-meta {
+  margin: 3px 0 0;
+  color: var(--p-faint);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-main,
+.agent-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.row-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.list-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid rgba(139, 198, 203, 0.16);
+  border-radius: 999px;
+  color: var(--p-dim);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.list-chip i,
+.activity-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
 }
 
 .scene-vignette {
@@ -1503,6 +1729,24 @@ onBeforeUnmount(() => {
 
   .scene-readout {
     display: none;
+  }
+
+  .list {
+    padding: 118px 12px 18px;
+  }
+
+  .row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .row-stats {
+    justify-content: flex-start;
+  }
+
+  .row-meta {
+    white-space: normal;
   }
 }
 </style>

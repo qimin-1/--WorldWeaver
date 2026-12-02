@@ -1,10 +1,9 @@
 <script setup lang="ts">
 /**
- * Design-review shell. This is a second entry (`prototype.html`), not the production App.
+ * World stage shell, shared by the production App and the design archive.
  *
  * It keeps the production store, API client, WebSocket, permissions and stop control untouched;
- * only the stage, chrome and inspector are new. The formal home page is not replaced until the
- * design is approved.
+ * the approved 2.5D stage, chrome and inspector are the production home now.
  */
 import { computed, onMounted, ref, watch } from 'vue';
 
@@ -12,15 +11,15 @@ import { ApiFailure } from '../api.js';
 import { humanError } from '../labels.js';
 import { worldStore } from '../store.js';
 import LoginView from '../components/LoginView.vue';
+import TopBar from '../components/TopBar.vue';
+import WorldMap from '../components/WorldMap.vue';
 import InspectorDock from './InspectorDock.vue';
-import PrototypeTopBar from './PrototypeTopBar.vue';
-import WorldScene from './WorldScene.vue';
 
 const state = worldStore.state;
 const booting = ref(true);
 const loginError = ref<string | null>(null);
 const stale = ref(false);
-const sceneRef = ref<InstanceType<typeof WorldScene> | null>(null);
+const sceneRef = ref<InstanceType<typeof WorldMap> | null>(null);
 
 const hasDock = computed(
   () =>
@@ -81,15 +80,8 @@ function fitWorld(): void {
     <LoginView v-else-if="!state.user" :error="loginError" @submit="handleLogin" />
 
     <template v-else>
-      <WorldScene ref="sceneRef" />
-      <PrototypeTopBar @fit="fitWorld" />
-
-      <div class="proto-flag" role="note">
-        <span class="flag-dot" aria-hidden="true"></span>
-        2.5D 首页设计原型
-        <span class="flag-sep" aria-hidden="true"></span>
-        正式场景待确认后替换
-      </div>
+      <WorldMap ref="sceneRef" />
+      <TopBar @fit="fitWorld" />
 
       <div v-if="stale" class="stale" role="status">
         <span aria-hidden="true"></span>
@@ -98,13 +90,13 @@ function fitWorld(): void {
 
       <InspectorDock v-if="hasDock" @close="worldStore.closePanels()" />
 
-      <div v-else class="map-hint">
+      <div v-else-if="!state.listMode" class="map-hint">
         <span class="hint-line" aria-hidden="true"></span>
         拖拽平移 · 滚轮缩放 · 点击建筑或角色查看真实状态
         <span class="hint-line" aria-hidden="true"></span>
       </div>
 
-      <div class="world-signature p-mono" aria-hidden="true">
+      <div v-if="!state.listMode" class="world-signature p-mono" aria-hidden="true">
         {{ state.view?.viewer_principal ?? 'operator' }} · {{ state.view?.generated_at ?? '—' }}
       </div>
     </template>
@@ -174,40 +166,6 @@ function fitWorld(): void {
   letter-spacing: 0.02em;
 }
 
-.proto-flag {
-  position: absolute;
-  z-index: 6;
-  left: 22px;
-  top: 78px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 25px;
-  padding: 0 10px;
-  border: 1px solid rgba(139, 198, 203, 0.18);
-  border-radius: 999px;
-  background: rgba(4, 15, 19, 0.62);
-  color: var(--p-dim);
-  font-size: 10px;
-  letter-spacing: 0.02em;
-  backdrop-filter: blur(10px);
-  pointer-events: none;
-}
-
-.flag-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--p-mint);
-  box-shadow: 0 0 7px rgba(85, 230, 176, 0.8);
-}
-
-.flag-sep {
-  width: 1px;
-  height: 10px;
-  background: rgba(139, 198, 203, 0.2);
-}
-
 .stale {
   position: absolute;
   z-index: 25;
@@ -272,10 +230,6 @@ function fitWorld(): void {
 }
 
 @media (max-width: 760px) {
-  .proto-flag {
-    display: none;
-  }
-
   .map-hint {
     display: none;
   }
