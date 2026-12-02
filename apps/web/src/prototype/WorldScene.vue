@@ -98,6 +98,7 @@ let offsetY = 0;
 let userMovedCamera = false;
 let fittedSignature = '';
 let regionSetSignature = '';
+let narrowLayout = false;
 let hoverRegionId: string | null = null;
 let hoverAgentId: string | null = null;
 
@@ -107,19 +108,19 @@ let lastPointerX = 0;
 let lastPointerY = 0;
 
 const PALETTE = {
-  grid: 0x4d7f86,
-  platform: 0x0c232a,
-  platformSelected: 0x123a3d,
-  platformEdge: 0x2f6d70,
+  grid: 0x6fa7ad,
+  platform: 0x143b44,
+  platformSelected: 0x1d5d61,
+  platformEdge: 0x4f9a99,
   edgeSelected: 0x55e6b0,
-  buildingTop: 0x1c3f48,
-  buildingLeft: 0x102b33,
-  buildingRight: 0x16343d,
-  buildingTopWarm: 0x5a4b2e,
-  buildingLeftWarm: 0x3a3020,
-  buildingRightWarm: 0x453925,
-  window: 0x7fe3d0,
-  windowWarm: 0xffc873,
+  buildingTop: 0x3a737b,
+  buildingLeft: 0x1d4952,
+  buildingRight: 0x275d66,
+  buildingTopWarm: 0x665630,
+  buildingLeftWarm: 0x3f3422,
+  buildingRightWarm: 0x4d3f27,
+  window: 0x9af2dc,
+  windowWarm: 0xffd08a,
   text: 0xe8f3f2,
   dim: 0x91aaad,
   faint: 0x5f787c,
@@ -222,12 +223,20 @@ function drawIsoBox(
   ])
     .fill({ color: colours.right, alpha })
     .stroke({ width: 1, color: 0x7fc7c8, alpha: 0.08 });
+  g.moveTo(cx - halfW, baseY - height)
+    .lineTo(cx, baseY - height - halfD)
+    .lineTo(cx + halfW, baseY - height)
+    .stroke({ width: 1.2, color: PALETTE.ice, alpha: 0.28 });
 }
 
 function drawPlatform(g: Graphics, placement: Placement, selected: boolean): void {
   const { x, y, rx, ry } = placement;
   const thickness = 16;
 
+  g.ellipse(x, y + ry * 0.45, rx * 1.45, ry * 1.5).fill({
+    color: selected ? PALETTE.mint : PALETTE.cyan,
+    alpha: selected ? 0.055 : 0.026,
+  });
   g.ellipse(x, y + ry * 0.62, rx * 0.92, ry * 0.58).fill({ color: PALETTE.shadow, alpha: 0.5 });
   g.poly(diamond(x, y + thickness, rx, ry)).fill({ color: 0x06151a, alpha: 0.98 });
   g.poly(diamond(x, y, rx, ry))
@@ -256,7 +265,68 @@ function drawPlatform(g: Graphics, placement: Placement, selected: boolean): voi
 function drawServiceBuilding(g: Graphics, placement: Placement): void {
   const { x, y } = placement;
   const baseY = y + 8;
-  const accent = hash(placement.region.region_id) % 2 === 0 ? PALETTE.window : PALETTE.windowWarm;
+  const variant = hash(placement.region.region_id) % 3;
+  const accent = variant === 0 ? PALETTE.windowWarm : variant === 1 ? PALETTE.window : PALETTE.ice;
+
+  if (variant === 1) {
+    // Twin towers: one shared podium, a bridge, and an antenna on the taller mast.
+    drawIsoBox(g, x, baseY + 12, 64, 32, 36, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    drawIsoBox(g, x - 32, baseY, 28, 14, 122, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    drawIsoBox(g, x + 34, baseY, 24, 12, 156, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    drawIsoBox(g, x + 1, baseY - 88, 33, 8, 12, {
+      top: 0x32636a,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    g.rect(x - 54, baseY - 108, 4, 86).fill({ color: accent, alpha: 0.34 });
+    g.rect(x + 26, baseY - 142, 4, 118).fill({ color: accent, alpha: 0.3 });
+    g.moveTo(x + 34, baseY - 156)
+      .lineTo(x + 34, baseY - 220)
+      .stroke({ width: 1.4, color: PALETTE.ice, alpha: 0.55 });
+    g.circle(x + 34, baseY - 223, 3).fill({ color: PALETTE.coral, alpha: 0.9 });
+    g.circle(x + 34, baseY - 223, 8).stroke({ width: 1, color: PALETTE.coral, alpha: 0.25 });
+    return;
+  }
+
+  if (variant === 2) {
+    // Low fabrication campus: a wide hall, a raised plant room, and a dish.
+    drawIsoBox(g, x, baseY + 10, 70, 35, 46, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    drawIsoBox(g, x - 38, baseY, 30, 15, 92, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    drawIsoBox(g, x + 40, baseY, 26, 13, 70, {
+      top: PALETTE.buildingTop,
+      left: PALETTE.buildingLeft,
+      right: PALETTE.buildingRight,
+    });
+    g.rect(x - 62, baseY - 78, 4, 62).fill({ color: accent, alpha: 0.3 });
+    g.rect(x + 34, baseY - 58, 4, 44).fill({ color: accent, alpha: 0.26 });
+    g.ellipse(x + 6, baseY - 96, 24, 9).stroke({ width: 1.3, color: PALETTE.cyan, alpha: 0.5 });
+    g.arc(x + 6, baseY - 96, 34, -Math.PI * 0.9, -Math.PI * 0.1).stroke({
+      width: 1,
+      color: PALETTE.cyan,
+      alpha: 0.3,
+    });
+    return;
+  }
 
   drawIsoBox(g, x - 36, baseY + 14, 36, 18, 62, {
     top: PALETTE.buildingTop,
@@ -284,6 +354,16 @@ function drawServiceBuilding(g: Graphics, placement: Placement): void {
   g.rect(x + 34, baseY - 120, 5, 92).fill({ color: accent, alpha: 0.26 });
   g.rect(x - 30, baseY - 130, 3, 98).fill({ color: PALETTE.ice, alpha: 0.12 });
 
+  for (let floor = 0; floor < 5; floor += 1) {
+    const floorY = baseY - 128 + floor * 22;
+    g.moveTo(x - 54, floorY)
+      .lineTo(x, floorY + 27)
+      .stroke({ width: 1, color: accent, alpha: 0.12 });
+    g.moveTo(x + 54, floorY)
+      .lineTo(x, floorY + 27)
+      .stroke({ width: 1, color: accent, alpha: 0.09 });
+  }
+
   // Antenna and beacon: a silhouette cue, not an activity indicator.
   g.moveTo(x - 8, baseY - 178)
     .lineTo(x - 8, baseY - 238)
@@ -297,19 +377,19 @@ function drawDeviceBuilding(g: Graphics, placement: Placement): void {
   const baseY = y + 10;
 
   drawIsoBox(g, x, baseY, 66, 33, 46, {
-    top: 0x1c353c,
-    left: 0x0f242b,
-    right: 0x152f37,
+    top: 0x2a545c,
+    left: 0x173a42,
+    right: 0x1e4850,
   });
   drawIsoBox(g, x + 4, baseY - 46, 34, 17, 92, {
-    top: 0x1d444b,
-    left: 0x102d34,
-    right: 0x17373f,
+    top: 0x30646c,
+    left: 0x1a4149,
+    right: 0x23525a,
   });
   drawIsoBox(g, x - 42, baseY - 34, 14, 8, 52, {
-    top: 0x2b3f3d,
-    left: 0x182727,
-    right: 0x203332,
+    top: 0x3c5752,
+    left: 0x243a38,
+    right: 0x2d4743,
   });
 
   // A glass face with two signal arcs: the device region reads as a relay, not an office tower.
@@ -336,9 +416,9 @@ function drawVirtualBuilding(g: Graphics, placement: Placement): void {
   for (let step = 0; step < 3; step += 1) {
     const size = 58 - step * 12;
     drawIsoBox(g, x, baseY - step * 26, size, size * 0.5, 26, {
-      top: 0x17343b,
-      left: 0x0d2229,
-      right: 0x122c33,
+      top: 0x245059,
+      left: 0x14343c,
+      right: 0x1b434b,
     });
   }
 
@@ -358,14 +438,14 @@ function drawInformationBuilding(g: Graphics, placement: Placement): void {
   const { x, y } = placement;
   const baseY = y + 8;
   drawIsoBox(g, x, baseY, 62, 31, 58, {
-    top: 0x263d3c,
-    left: 0x152a2a,
-    right: 0x1b3332,
+    top: 0x365450,
+    left: 0x203b39,
+    right: 0x294745,
   });
   drawIsoBox(g, x, baseY - 58, 48, 24, 20, {
-    top: 0x314b46,
-    left: 0x1b302d,
-    right: 0x223b37,
+    top: 0x42635b,
+    left: 0x28423d,
+    right: 0x31504a,
   });
   for (let index = -2; index <= 2; index += 1) {
     g.rect(x + index * 18 - 2, baseY - 48, 4, 38).fill({ color: PALETTE.windowWarm, alpha: 0.28 });
@@ -377,27 +457,38 @@ function drawInformationBuilding(g: Graphics, placement: Placement): void {
 
 function drawRegionLabel(placement: Placement, selected: boolean): Container {
   const container = new Container();
+  const compact = narrowLayout;
   const title = new Text({
     text: placement.region.display_name,
     style: {
       fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
-      fontSize: 12.5,
+      fontSize: compact ? 14 : 12.5,
       fontWeight: '600',
       fill: PALETTE.text,
       letterSpacing: 0.2,
     },
   });
   const meta = new Text({
-    text: `${label(placement.region.kind)} · ${label(placement.region.state)}${placement.region.running_tasks > 0 ? ` · ${placement.region.running_tasks} 任务` : ''}`,
+    text: `${label(placement.region.kind)} · ${label(placement.region.state)}`,
     style: {
       fontFamily: 'JetBrains Mono, monospace',
-      fontSize: 9.5,
+      fontSize: compact ? 10.5 : 9.5,
       fill: selected ? PALETTE.mint : PALETTE.dim,
     },
   });
+  const occupancy = new Text({
+    text: compact
+      ? ''
+      : `${placement.region.worker_count} 执行 · ${placement.region.observer_count} 观察 · ${placement.region.running_tasks} 任务`,
+    style: {
+      fontFamily: 'JetBrains Mono, monospace',
+      fontSize: 9,
+      fill: PALETTE.faint,
+    },
+  });
 
-  const width = Math.max(title.width, meta.width) + 30;
-  const height = 42;
+  const width = Math.max(title.width, meta.width, compact ? 0 : occupancy.width) + 30;
+  const height = compact ? 42 : 52;
   const background = new Graphics()
     .roundRect(0, 0, width, height, 8)
     .fill({ color: 0x07171d, alpha: 0.88 })
@@ -413,10 +504,13 @@ function drawRegionLabel(placement: Placement, selected: boolean): Container {
   title.y = 5;
   meta.x = 21;
   meta.y = 23;
+  occupancy.x = 21;
+  occupancy.y = 37;
 
   container.addChild(background, dot, title, meta);
+  if (!compact) container.addChild(occupancy);
   container.x = placement.x - width / 2;
-  container.y = placement.y - placement.height - 52;
+  container.y = placement.y - placement.height - (compact ? 46 : 52);
   container.alpha = selected ? 1 : 0.9;
   return container;
 }
@@ -454,11 +548,19 @@ function layout(regions: readonly Region[]): void {
     (a.slug || a.region_id).localeCompare(b.slug || b.region_id),
   );
   const count = sorted.length;
+  narrowLayout = (app?.screen.width ?? 1440) < 620;
 
   sorted.forEach((region, index) => {
+    const kind = region.kind;
     let x = 0;
     let y = 0;
-    if (count === 1) {
+
+    if (narrowLayout && count > 1) {
+      // A narrow viewport gets a vertical world: two columns make every building too small to
+      // read, while a column keeps the labels legible and leaves room for panning.
+      y = (index - (count - 1) / 2) * 300;
+      x = index % 2 === 0 ? -72 : 72;
+    } else if (count === 1) {
       x = 0;
       y = 0;
     } else if (count <= 6) {
@@ -472,14 +574,23 @@ function layout(regions: readonly Region[]): void {
       y = (Math.floor(index / columns) - (rows - 1) / 2) * 245 + jitter(region.slug, 18);
     }
 
-    const kind = region.kind;
-    const height = kind === 'device' ? 176 : kind === 'virtual' ? 188 : 230;
+    const height = narrowLayout
+      ? kind === 'device'
+        ? 140
+        : kind === 'virtual'
+          ? 150
+          : 160
+      : kind === 'device'
+        ? 176
+        : kind === 'virtual'
+          ? 188
+          : 230;
     placements.set(region.region_id, {
       region,
       x,
       y,
-      rx: kind === 'device' ? 142 : 150,
-      ry: kind === 'device' ? 70 : 76,
+      rx: narrowLayout ? 118 : kind === 'device' ? 142 : 150,
+      ry: narrowLayout ? 56 : kind === 'device' ? 70 : 76,
       height,
     });
   });
@@ -530,6 +641,40 @@ function rebuildRegions(): void {
     regionLayer.addChild(container);
     regionVisuals.set(placement.region.region_id, { placement, container, label: labelVisual });
   }
+
+  // Agents with no region are real projection objects too. They stand on an explicit standby
+  // pad instead of disappearing or being drawn as if they were inside a building.
+  const unassigned = state.view?.world.agents.filter((agent) => agent.region_id === null) ?? [];
+  if (unassigned.length > 0) {
+    const padY = standbyY();
+    const pad = new Graphics()
+      .ellipse(0, padY + 20, 118, 28)
+      .fill({ color: PALETTE.cyan, alpha: 0.035 })
+      .poly(diamond(0, padY + 14, 108, 32))
+      .fill({ color: 0x0b252c, alpha: 0.82 })
+      .stroke({ width: 1, color: PALETTE.platformEdge, alpha: 0.35 });
+    const text = new Text({
+      text: '未进入区域 · 待命',
+      style: {
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 9,
+        fill: PALETTE.faint,
+      },
+    });
+    text.anchor.set(0.5, 0);
+    text.x = 0;
+    text.y = padY + 36;
+    regionLayer.addChild(pad, text);
+  }
+}
+
+function standbyY(): number {
+  if (!narrowLayout) return 330;
+  const maxRegionY = Math.max(
+    0,
+    ...[...placements.values()].map((placement) => placement.y + placement.ry),
+  );
+  return maxRegionY + 180;
 }
 
 function agentAnchor(
@@ -545,7 +690,7 @@ function agentAnchor(
     );
     return {
       x: -((withoutRegion.length - 1) * 58) / 2 + index * 58,
-      y: 330,
+      y: standbyY(),
     };
   }
   const placement = placements.get(agent.region_id);
@@ -617,6 +762,7 @@ function createAgentVisual(agent: Agent, x: number, y: number): AgentVisual {
   const container = new Container();
   container.x = x;
   container.y = y;
+  container.scale.set(1.18);
 
   const ring = new Graphics();
   const body = new Graphics();
@@ -633,10 +779,12 @@ function createAgentVisual(agent: Agent, x: number, y: number): AgentVisual {
   hit.on('pointerover', () => {
     hoverAgentId = agent.agent_instance_id;
     tag.alpha = 1;
+    container.scale.set(1.28);
   });
   hit.on('pointerout', () => {
     if (hoverAgentId === agent.agent_instance_id) hoverAgentId = null;
     tag.alpha = agentVisuals.get(agent.agent_instance_id)?.selected ? 1 : 0.72;
+    container.scale.set(1.18);
   });
   hit.on('pointertap', () => {
     if (pointerMoved) return;
@@ -750,8 +898,8 @@ function rebuildLinks(view: ProjectionView): void {
     linkLayer.addChild(curve);
 
     const orb = new Container();
-    const glow = new Graphics().circle(0, 0, 8).fill({ color: PALETTE.mint, alpha: 0.1 });
-    const core = new Graphics().circle(0, 0, 2.8).fill({ color: PALETTE.mint, alpha: 0.95 });
+    const glow = new Graphics().circle(0, 0, 13).fill({ color: PALETTE.mint, alpha: 0.13 });
+    const core = new Graphics().circle(0, 0, 4.2).fill({ color: PALETTE.mint, alpha: 1 });
     orb.addChild(glow, core);
     orbLayer.addChild(orb);
 
@@ -828,6 +976,39 @@ function drawGrid(): void {
       .lineTo(extent, -extent * 0.5 + c)
       .stroke({ width: 1, color: PALETTE.grid, alpha: 0.055 });
   }
+
+  // Distant terrain shards give the plane depth without claiming to be regions. They carry no
+  // labels, no health and no interaction; the eye reads them as landscape, not runtime state.
+  const shards = [
+    { x: -760, y: 150, s: 1 },
+    { x: 720, y: -180, s: 0.8 },
+    { x: 600, y: 330, s: 0.62 },
+    { x: -580, y: -260, s: 0.7 },
+    { x: 900, y: 90, s: 0.5 },
+    { x: -930, y: -40, s: 0.46 },
+  ];
+  for (const shard of shards) {
+    const { x, y, s } = shard;
+    g.ellipse(x, y + 12, 82 * s, 18 * s).fill({ color: PALETTE.shadow, alpha: 0.34 });
+    g.poly(diamond(x, y, 64 * s, 24 * s))
+      .fill({ color: 0x0a232a, alpha: 0.5 })
+      .stroke({ width: 1, color: PALETTE.platformEdge, alpha: 0.16 });
+    g.poly([
+      x - 13 * s,
+      y,
+      x,
+      y - 30 * s,
+      x + 14 * s,
+      y - 4 * s,
+      x + 8 * s,
+      y + 7 * s,
+      x - 6 * s,
+      y + 7 * s,
+    ])
+      .fill({ color: 0x16373d, alpha: 0.6 })
+      .stroke({ width: 1, color: PALETTE.ice, alpha: 0.08 });
+  }
+  g.ellipse(0, 30, 780, 330).stroke({ width: 1, color: PALETTE.grid, alpha: 0.055 });
   gridLayer.addChild(g);
 }
 
@@ -845,11 +1026,20 @@ function fitView(): void {
   const minX = Math.min(...values.map((placement) => placement.x - placement.rx)) - 80;
   const maxX = Math.max(...values.map((placement) => placement.x + placement.rx)) + 80;
   const minY = Math.min(...values.map((placement) => placement.y - placement.height - 80)) - 70;
-  const maxY = Math.max(...values.map((placement) => placement.y + placement.ry)) + 110;
+  const hasStandby = (state.view?.world.agents ?? []).some((agent) => agent.region_id === null);
+  const maxY =
+    Math.max(
+      ...values.map((placement) => placement.y + placement.ry),
+      hasStandby ? standbyY() + 40 : Number.NEGATIVE_INFINITY,
+    ) + 110;
   const worldW = Math.max(1, maxX - minX);
   const worldH = Math.max(1, maxY - minY);
   const usableH = Math.max(300, height - 130);
-  scale = clamp(Math.min(width / worldW, usableH / worldH, 1.08), 0.45, 1.18);
+  scale = clamp(
+    Math.min(width / worldW, usableH / worldH, narrowLayout ? 1.02 : 1.08),
+    narrowLayout ? 0.58 : 0.45,
+    1.18,
+  );
   offsetX = width / 2 - ((minX + maxX) / 2) * scale;
   offsetY = 72 + usableH / 2 - ((minY + maxY) / 2) * scale;
   userMovedCamera = false;
@@ -997,7 +1187,13 @@ onMounted(async () => {
     const height = Math.max(1, Math.round(host.value.clientHeight));
     if (app.screen.width === width && app.screen.height === height) return;
     app.renderer.resize(width, height);
-    if (!userMovedCamera) fitView();
+    if (width < 620 !== narrowLayout) {
+      regionSetSignature = '';
+      fittedSignature = '';
+      syncScene();
+    } else if (!userMovedCamera) {
+      fitView();
+    }
   });
   resizeObserver.observe(host.value);
   app.renderer.resize(Math.max(1, host.value.clientWidth), Math.max(1, host.value.clientHeight));
@@ -1105,13 +1301,14 @@ onBeforeUnmount(() => {
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(80% 70% at 50% 48%, transparent 58%, rgba(2, 7, 10, 0.6) 100%),
+    radial-gradient(58% 52% at 50% 47%, rgba(85, 230, 176, 0.06), transparent 70%),
+    radial-gradient(80% 70% at 50% 48%, transparent 60%, rgba(2, 7, 10, 0.45) 100%),
     linear-gradient(
       180deg,
-      rgba(3, 9, 12, 0.25),
+      rgba(3, 9, 12, 0.22),
       transparent 22%,
       transparent 78%,
-      rgba(2, 6, 9, 0.5)
+      rgba(2, 6, 9, 0.4)
     );
 }
 

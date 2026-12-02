@@ -527,14 +527,4 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
     padding: 0;
   }
 }
-
-@media (max-width: 480px) {
-  .nav-item span {
-    display: none;
-  }
-
-  .nav-item {
-    gap: 0;
-  }
-}
 </style>

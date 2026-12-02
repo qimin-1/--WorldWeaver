@@ -227,7 +227,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   border: 1px solid rgba(139, 198, 203, 0.2);
   border-radius: 16px;
   background:
-    linear-gradient(180deg, rgba(10, 28, 35, 0.92), rgba(5, 17, 22, 0.94)),
+    linear-gradient(180deg, rgba(9, 27, 34, 0.98), rgba(4, 16, 21, 0.98)),
     radial-gradient(100% 20% at 50% 0%, rgba(85, 230, 176, 0.08), transparent);
   box-shadow:
     0 30px 90px rgba(0, 0, 0, 0.55),
@@ -435,13 +435,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  background: rgba(3, 14, 18, 0.42);
 }
 
-.dock.object .dock-body :deep(.panel-body) {
-  padding: 12px 14px 18px;
+.dock-body :deep(.panel-body) {
+  padding: 14px 16px 20px;
 }
 
-.dock.object .dock-body :deep(.panel-body > .head) {
+/* The dock header is the single header; the embedded panel keeps its tabs and content. */
+.dock-body :deep(.panel-body > .head) {
   display: none;
 }
 
@@ -455,6 +457,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   border-color: rgba(139, 198, 203, 0.18);
   background: rgba(8, 24, 30, 0.55);
   color: var(--p-dim);
+}
+
+.dock-body :deep(.facts),
+.dock-body :deep(.message) {
+  background: rgba(9, 29, 36, 0.78);
+  border-color: rgba(139, 198, 203, 0.16);
+}
+
+.dock-body :deep(.fact .v),
+.dock-body :deep(.message .text) {
+  color: var(--p-text);
+}
+
+.dock-body :deep(.fact .k),
+.dock-body :deep(.message .kind) {
+  color: var(--p-faint);
+}
+
+.dock-body :deep(.message.new_task) {
+  border-left-color: var(--p-mint);
 }
 
 .dock-body :deep(button) {

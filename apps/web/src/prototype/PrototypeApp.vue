@@ -273,9 +273,7 @@ function fitWorld(): void {
 
 @media (max-width: 760px) {
   .proto-flag {
-    left: 12px;
-    top: 112px;
-    font-size: 9px;
+    display: none;
   }
 
   .map-hint {
