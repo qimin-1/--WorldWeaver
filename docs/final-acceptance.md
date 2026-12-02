@@ -3,7 +3,7 @@
 This is the execution record for the final-acceptance chapters. It separates **automated**,
 **manual/observed**, and **not run** evidence; a section is not "passed" because the code exists.
 
-Candidate revision: source `704c755` (runtime deployed from `dd29ca1`), public mirror `4ee4de2`,
+Candidate revision: source `643b5c1` (runtime code `9be2872`), public mirror `e464efa`,
 production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.1 Preparation
