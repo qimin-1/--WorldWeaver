@@ -42,3 +42,25 @@ export {
 } from './maintenance.js';
 
 export { collectMetrics, type MetricsSnapshot } from './metrics.js';
+
+export {
+  raiseAlert,
+  listAlerts,
+  acknowledgeAlert,
+  raiseAlertsForDailyCheck,
+  countOpenAlerts,
+  type AlertSeverity,
+  type AlertInput,
+  type AlertView,
+} from './alerts.js';
+
+export {
+  DATA_EXPORT_FORMAT,
+  collectDataInventory,
+  exportTenantData,
+  dataLineage,
+  type SensitivityCounts,
+  type DataInventory,
+  type TenantDataExport,
+  type LineageResult,
+} from './data-governance.js';

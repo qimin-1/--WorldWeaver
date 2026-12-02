@@ -23,14 +23,61 @@ export const UI_NODE_KINDS = [
   'link',
   'button',
   'section',
+  // §50.2 built-in semantic components. They render from a published projection/authorised API
+  // binding and never from region-supplied code.
+  'status_card',
+  'metric_chart',
+  'task_list',
+  'task_timeline',
+  'agent_chat',
+  'tool_lease_board',
+  'artifact_list',
+  'observation_feed',
+  'memory_list',
+  'approval_card',
+  'provider_health',
+  'region_designer',
 ] as const;
 
 export type UiNodeKind = (typeof UI_NODE_KINDS)[number];
 
+/** The twelve component types §50.2 requires the host to know. */
+export const UI_SEMANTIC_COMPONENTS = [
+  'status_card',
+  'metric_chart',
+  'task_list',
+  'task_timeline',
+  'agent_chat',
+  'tool_lease_board',
+  'artifact_list',
+  'observation_feed',
+  'memory_list',
+  'approval_card',
+  'provider_health',
+  'region_designer',
+] as const;
+
 export const UI_ACTIONS = ['refresh', 'open_task', 'run_probe'] as const;
+
+export type UiRisk = 'R0' | 'R1' | 'R2' | 'R3' | 'R4';
+
+/** A binding to a published projection or an authorised API; never an arbitrary URL. */
+export interface UiDataBinding {
+  readonly source: 'projection' | 'api';
+  readonly path: string;
+}
+
+export interface UiComponentAction {
+  readonly kind: (typeof UI_ACTIONS)[number];
+  readonly ref?: string;
+  readonly label?: string;
+  readonly risk?: UiRisk;
+}
 
 export interface UiNode {
   readonly kind: UiNodeKind;
+  /** Stable id for a component; required for semantic components, optional for primitives. */
+  readonly component_id?: string;
   readonly text?: string;
   readonly label?: string;
   readonly title?: string;
@@ -42,6 +89,17 @@ export interface UiNode {
   readonly rows?: readonly (readonly string[])[];
   readonly href?: string;
   readonly action?: { readonly kind: (typeof UI_ACTIONS)[number]; readonly ref?: string };
+  readonly data_binding?: UiDataBinding;
+  readonly permission?: string;
+  readonly refresh?: {
+    readonly interval_seconds?: number;
+    readonly on_event?: boolean;
+  };
+  readonly empty_state?: string;
+  readonly error_state?: string;
+  readonly loading_state?: string;
+  readonly stale_state?: string;
+  readonly actions?: readonly UiComponentAction[];
   readonly children?: readonly UiNode[];
 }
 
@@ -55,6 +113,7 @@ const MAX_DEPTH = 4;
 const MAX_TEXT = 500;
 const ALLOWED_KEYS = new Set([
   'kind',
+  'component_id',
   'text',
   'label',
   'title',
@@ -66,8 +125,22 @@ const ALLOWED_KEYS = new Set([
   'rows',
   'href',
   'action',
+  'data_binding',
+  'permission',
+  'refresh',
+  'empty_state',
+  'error_state',
+  'loading_state',
+  'stale_state',
+  'actions',
   'children',
 ]);
+
+const COMPONENT_ID = /^[a-z][a-z0-9_.-]{2,63}$/;
+const PERMISSION = /^[a-z][a-z0-9_.:-]{2,80}$/;
+const BINDING_PATH = /^(projection\.[A-Za-z0-9_.-]{1,120}|api:\/[A-Za-z0-9_./-]{1,120})$/;
+const RISKS: readonly UiRisk[] = ['R0', 'R1', 'R2', 'R3', 'R4'];
+const SEMANTIC = new Set<string>(UI_SEMANTIC_COMPONENTS);
 
 /**
  * Keys whose presence is a refusal, not just an unknown field.
@@ -130,6 +203,128 @@ export function validateUiSpec(spec: unknown): readonly string[] {
     if (typeof kind !== 'string' || !(UI_NODE_KINDS as readonly string[]).includes(kind)) {
       problems.push(`${path}: unknown node kind "${String(kind)}"`);
       return;
+    }
+    const semantic = SEMANTIC.has(kind);
+
+    const componentId = item['component_id'];
+    if (componentId !== undefined) {
+      if (typeof componentId !== 'string' || !COMPONENT_ID.test(componentId)) {
+        problems.push(`${path}.component_id must be lower-case dotted identifier`);
+      }
+    } else if (semantic) {
+      problems.push(`${path}: a semantic component needs component_id`);
+    }
+
+    const binding = item['data_binding'];
+    if (binding !== undefined) {
+      if (typeof binding !== 'object' || binding === null) {
+        problems.push(`${path}.data_binding must be an object`);
+      } else {
+        const b = binding as Record<string, unknown>;
+        for (const key of Object.keys(b)) {
+          if (key !== 'source' && key !== 'path') {
+            problems.push(`${path}.data_binding: unknown field "${key}"`);
+          }
+        }
+        if (b['source'] !== 'projection' && b['source'] !== 'api') {
+          problems.push(`${path}.data_binding.source must be projection or api`);
+        }
+        if (typeof b['path'] !== 'string' || !BINDING_PATH.test(b['path'])) {
+          problems.push(`${path}.data_binding.path must be projection.<path> or api:/<path>`);
+        }
+      }
+    } else if (semantic) {
+      problems.push(`${path}: a semantic component needs data_binding`);
+    }
+
+    if (semantic && (typeof item['title'] !== 'string' || item['title'].trim().length === 0)) {
+      problems.push(`${path}: a semantic component needs a title`);
+    }
+
+    const permission = item['permission'];
+    if (
+      permission !== undefined &&
+      (typeof permission !== 'string' || !PERMISSION.test(permission))
+    ) {
+      problems.push(`${path}.permission must be a permission identifier`);
+    }
+
+    const refresh = item['refresh'];
+    if (refresh !== undefined) {
+      if (typeof refresh !== 'object' || refresh === null) {
+        problems.push(`${path}.refresh must be an object`);
+      } else {
+        const r = refresh as Record<string, unknown>;
+        for (const key of Object.keys(r)) {
+          if (key !== 'interval_seconds' && key !== 'on_event') {
+            problems.push(`${path}.refresh: unknown field "${key}"`);
+          }
+        }
+        if (r['interval_seconds'] !== undefined) {
+          const seconds = r['interval_seconds'];
+          if (
+            typeof seconds !== 'number' ||
+            !Number.isInteger(seconds) ||
+            seconds < 1 ||
+            seconds > 3600
+          ) {
+            problems.push(`${path}.refresh.interval_seconds must be an integer 1..3600`);
+          }
+        }
+        if (r['on_event'] !== undefined && typeof r['on_event'] !== 'boolean') {
+          problems.push(`${path}.refresh.on_event must be a boolean`);
+        }
+      }
+    }
+
+    for (const stateKey of [
+      'empty_state',
+      'error_state',
+      'loading_state',
+      'stale_state',
+    ] as const) {
+      const value = item[stateKey];
+      if (value === undefined) continue;
+      if (typeof value !== 'string' || value.length > 200) {
+        problems.push(`${path}.${stateKey} must be a string of at most 200 characters`);
+      }
+    }
+
+    const actions = item['actions'];
+    if (actions !== undefined) {
+      if (!Array.isArray(actions)) {
+        problems.push(`${path}.actions must be an array`);
+      } else if (actions.length > 8) {
+        problems.push(`${path}.actions must contain at most 8 entries`);
+      } else {
+        actions.forEach((action, index) => {
+          if (typeof action !== 'object' || action === null) {
+            problems.push(`${path}.actions[${index}] must be an object`);
+            return;
+          }
+          const a = action as Record<string, unknown>;
+          for (const key of Object.keys(a)) {
+            if (!['kind', 'ref', 'label', 'risk'].includes(key)) {
+              problems.push(`${path}.actions[${index}]: unknown field "${key}"`);
+            }
+          }
+          if (!(UI_ACTIONS as readonly string[]).includes(String(a['kind']))) {
+            problems.push(`${path}.actions[${index}]: unknown action "${String(a['kind'])}"`);
+          }
+          if (a['risk'] !== undefined && !RISKS.includes(a['risk'] as UiRisk)) {
+            problems.push(`${path}.actions[${index}].risk must be R0..R4`);
+          }
+          if (a['label'] !== undefined && typeof a['label'] !== 'string') {
+            problems.push(`${path}.actions[${index}].label must be a string`);
+          }
+        });
+      }
+    } else if (semantic) {
+      problems.push(`${path}: a semantic component needs an actions array (may be empty)`);
+    }
+
+    if (semantic && item['children'] !== undefined) {
+      problems.push(`${path}: a semantic component may not contain child nodes`);
     }
 
     for (const textKey of ['text', 'label', 'title', 'value'] as const) {

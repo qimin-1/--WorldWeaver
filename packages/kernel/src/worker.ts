@@ -29,6 +29,9 @@ import { expireElapsedSessions } from '@world-harness/regions';
 import { ProtocolError } from '@world-harness/protocol';
 import type { Pool } from 'pg';
 
+import { raiseAlertsForDailyCheck } from './alerts.js';
+import { runDailyCheck } from './maintenance.js';
+
 export interface WorkerOptions {
   readonly db: Db;
   readonly pool: Pool;
@@ -46,6 +49,8 @@ export interface TenantSweep {
   readonly expired_sessions: number;
   readonly unknown_operations: number;
   readonly open_approvals: number;
+  /** New alert rows created this tick; open duplicates are suppressed. */
+  readonly alerts_raised: number;
 }
 
 export interface WorkerTickReport {
@@ -89,6 +94,8 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
       const expiredSessions = await expireElapsedSessions(tx, tenant.id, now);
       const unknownOperations = await countUnknownOperations(tx, tenant.id);
       const openApprovals = await countOpenApprovals(tx, tenant.id);
+      const checkReport = await runDailyCheck(tx, tenant.id, now);
+      const alerts = await raiseAlertsForDailyCheck(tx, tenant.id, checkReport, now);
       return {
         tenant_id: tenant.id,
         offline_nodes: offline,
@@ -96,6 +103,7 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
         expired_sessions: expiredSessions,
         unknown_operations: unknownOperations,
         open_approvals: openApprovals,
+        alerts_raised: alerts.created,
       };
     });
     sweeps.push(sweep);

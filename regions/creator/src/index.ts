@@ -53,9 +53,13 @@ export {
 export {
   UI_ACTIONS,
   UI_NODE_KINDS,
+  UI_SEMANTIC_COMPONENTS,
   assertValidUiSpec,
   validateUiSpec,
   type UiNode,
   type UiNodeKind,
   type UiSpec,
+  type UiDataBinding,
+  type UiComponentAction,
+  type UiRisk,
 } from './ui-spec.js';

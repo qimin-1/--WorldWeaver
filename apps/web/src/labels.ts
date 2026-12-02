@@ -146,6 +146,22 @@ const ZH: Readonly<Record<string, string>> = {
   prompt_drift: '提示词漂移',
   tool_failure: '工具故障',
 
+  // Declarative UI component types (§50.2)
+  status_card: '状态卡',
+  metric_chart: '指标图',
+  task_list: '任务列表',
+  task_timeline: '任务时间线',
+  agent_chat: '智能体对话',
+  tool_lease_board: '工具租约板',
+  artifact_list: '产物列表',
+  observation_feed: '观察流',
+  memory_list: '记忆列表',
+  approval_card: '审批卡',
+  provider_health: '提供方健康',
+  region_designer: '区域设计器',
+  open_task: '打开任务',
+  run_probe: '运行探测',
+
   // News topics
   ai: '人工智能',
   security: '安全',

@@ -63,7 +63,15 @@ import {
   type MemoryScope,
 } from '@world-harness/memories';
 import { listModelRequests, summarizeTenantSpend } from '@world-harness/models';
-import { runDailyCheck, collectMetrics } from '@world-harness/kernel';
+import {
+  runDailyCheck,
+  collectMetrics,
+  listAlerts,
+  acknowledgeAlert,
+  collectDataInventory,
+  exportTenantData,
+  dataLineage,
+} from '@world-harness/kernel';
 import {
   authenticateNode,
   enrolNode,
@@ -1175,6 +1183,91 @@ export function registerReadApi(ctx: ReadApiContext): void {
       return fail(reply, err);
     }
   });
+
+  app.get<{ Querystring: { open?: string; limit?: string } }>(
+    '/api/v1/alerts',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        return {
+          alerts: await listAlerts(db, identity.tenantId, {
+            openOnly: request.query.open === '1' || request.query.open === 'true',
+            limit: numberParam(request.query.limit, 100),
+          }),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/api/v1/alerts/:id/ack', async (request, reply) => {
+    try {
+      const identity = await user(request);
+      requireRole(identity, 'operator');
+      const acknowledged = await withTransaction(pool, async (_tx, client) =>
+        acknowledgeAlert(
+          createTx(client),
+          identity.tenantId,
+          request.params.id,
+          `user:${identity.userId}`,
+        ),
+      );
+      return { acknowledged };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Data governance (§51): inventory, export and lineage
+  // -------------------------------------------------------------------------
+  app.get('/api/v1/data/inventory', async (request, reply) => {
+    try {
+      const identity = await user(request);
+      requireRole(identity, 'operator');
+      return { inventory: await collectDataInventory(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Querystring: { confirm?: string } }>('/api/v1/data/export', async (request, reply) => {
+    try {
+      const identity = await user(request);
+      requireRole(identity, 'owner');
+      if (request.query.confirm !== 'export-all') {
+        throw new ProtocolError('VALIDATION_FAILED', 'data export requires explicit confirmation', {
+          details: { required_confirmation: 'export-all' },
+        });
+      }
+      return { export: await exportTenantData(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Params: { type: string; id: string } }>(
+    '/api/v1/data/lineage/:type/:id',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        requireRole(identity, 'operator');
+        const lineage = await dataLineage(
+          db,
+          identity.tenantId,
+          request.params.type,
+          request.params.id,
+        );
+        if (lineage === null) {
+          throw new ProtocolError('VALIDATION_FAILED', 'no lineage for that object');
+        }
+        return { lineage };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // Nodes (§29.2 `/nodes/*`, §21, §29.4)

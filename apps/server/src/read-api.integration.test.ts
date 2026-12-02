@@ -186,6 +186,7 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
       '/api/v1/world/layout',
       '/api/v1/operations/daily-check',
       '/api/v1/metrics',
+      '/api/v1/alerts',
     ]) {
       const response = await app.inject({ method: 'GET', url, headers: { cookie } });
       expect(response.statusCode, `${url}: ${response.body}`).toBe(200);
@@ -228,6 +229,64 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
       headers: { cookie },
     });
     expect(archive.json<{ events: unknown[] }>().events).toHaveLength(1);
+  });
+
+  it('exposes data inventory, a confirmed export and memory lineage', async () => {
+    const cookie = await login();
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/memories',
+      headers: { cookie },
+      payload: {
+        scope: 'task',
+        owner_id: 'task-lineage',
+        kind: 'semantic',
+        content: 'Lineage fixture for the data governance endpoint.',
+        source_refs: ['task:task-lineage', 'artifact:artifact-lineage'],
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const memoryId = created.json<{ memory: { id: string } }>().memory.id;
+
+    const inventory = await app.inject({
+      method: 'GET',
+      url: '/api/v1/data/inventory',
+      headers: { cookie },
+    });
+    expect(inventory.statusCode, inventory.body).toBe(200);
+    expect(inventory.json()).toMatchObject({
+      inventory: { vault_material_included: false, counts: { memories: 1 } },
+    });
+
+    const refused = await app.inject({
+      method: 'GET',
+      url: '/api/v1/data/export',
+      headers: { cookie },
+    });
+    expect(refused.statusCode).toBe(400);
+
+    const exported = await app.inject({
+      method: 'GET',
+      url: '/api/v1/data/export?confirm=export-all',
+      headers: { cookie },
+    });
+    expect(exported.statusCode, exported.body).toBe(200);
+    const body = exported.json<{
+      export: { format: string; manifest: { excludes: string[] }; data: { memories: unknown[] } };
+    }>().export;
+    expect(body.format).toBe('wh-data-export/1');
+    expect(body.manifest.excludes.join(' ')).toContain('vault');
+    expect(body.data.memories).toHaveLength(1);
+
+    const lineage = await app.inject({
+      method: 'GET',
+      url: `/api/v1/data/lineage/memory/${memoryId}`,
+      headers: { cookie },
+    });
+    expect(lineage.statusCode, lineage.body).toBe(200);
+    expect(lineage.json()).toMatchObject({
+      lineage: { type: 'memory', sources: ['task:task-lineage', 'artifact:artifact-lineage'] },
+    });
   });
 
   it('drafts, publishes and lists knowledge', async () => {

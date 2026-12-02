@@ -11,7 +11,7 @@
  * Adding a Prometheus text formatter later is a presentation change, not a data change.
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { tables, type Db } from '@world-harness/events';
 
@@ -26,6 +26,7 @@ export interface MetricsSnapshot {
   readonly tool_operations_unknown: number;
   readonly events_total: number;
   readonly model_spend_24h_minor: number;
+  readonly open_alerts: number;
 }
 
 export async function collectMetrics(
@@ -45,6 +46,7 @@ export async function collectMetrics(
     opRow,
     eventRow,
     spendRow,
+    alertRow,
   ] = await Promise.all([
     db
       .select({ status: tables.tasks.status, count: sql<string>`count(*)` })
@@ -103,6 +105,12 @@ export async function collectMetrics(
           sql`${tables.usageLedger.occurredAt} > ${dayAgo}`,
         ),
       ),
+    db
+      .select({ count: sql<string>`count(*)` })
+      .from(tables.auditAlerts)
+      .where(
+        and(eq(tables.auditAlerts.tenantId, tenantId), isNull(tables.auditAlerts.acknowledgedAt)),
+      ),
   ]);
 
   const tasksByStatus: Record<string, number> = {};
@@ -131,5 +139,6 @@ export async function collectMetrics(
     tool_operations_unknown: Number(opRow[0]?.count ?? 0),
     events_total: Number(eventRow[0]?.count ?? 0),
     model_spend_24h_minor: Number(spendRow[0]?.spend ?? 0),
+    open_alerts: Number(alertRow[0]?.count ?? 0),
   };
 }

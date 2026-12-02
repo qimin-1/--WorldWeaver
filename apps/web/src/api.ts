@@ -311,6 +311,7 @@ export interface FeedbackView {
 /** Declarative UI nodes a generated region may describe (§35.11). */
 export interface UiNode {
   kind: string;
+  component_id?: string;
   text?: string;
   label?: string;
   title?: string;
@@ -322,6 +323,14 @@ export interface UiNode {
   rows?: string[][];
   href?: string;
   action?: { kind: string; ref?: string };
+  data_binding?: { source: 'projection' | 'api'; path: string };
+  permission?: string;
+  refresh?: { interval_seconds?: number; on_event?: boolean };
+  empty_state?: string;
+  error_state?: string;
+  loading_state?: string;
+  stale_state?: string;
+  actions?: { kind: string; ref?: string; label?: string; risk?: string }[];
   children?: UiNode[];
 }
 

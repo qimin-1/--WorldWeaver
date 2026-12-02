@@ -9,7 +9,7 @@
 
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 
-import { tables, type Db } from '@world-harness/events';
+import { tables, type Db, type Tx } from '@world-harness/events';
 
 export type CheckStatus = 'ok' | 'warn' | 'unknown';
 
@@ -28,7 +28,7 @@ export interface DailyCheckReport {
 }
 
 export async function runDailyCheck(
-  db: Db,
+  db: Db | Tx,
   tenantId: string,
   nowMs: number = Date.now(),
 ): Promise<DailyCheckReport> {

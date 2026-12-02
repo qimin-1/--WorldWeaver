@@ -172,6 +172,13 @@ describe.skipIf(!hasTestDatabase)('coordination worker tick (§28.3, §47)', () 
       .where(eq(tables.outbox.eventId, proposedEventId));
     expect(proposed).toHaveLength(1);
     expect(proposed[0]?.publishedAt).not.toBeNull();
+
+    const alerts = await db
+      .select()
+      .from(tables.auditAlerts)
+      .where(eq(tables.auditAlerts.tenantId, tenantId));
+    expect(sweep?.alerts_raised).toBeGreaterThanOrEqual(1);
+    expect(alerts.some((alert) => alert.category === 'daily_check.nodes_offline')).toBe(true);
   });
 
   it('is idempotent: a second tick does not re-expire or re-deliver the same fact', async () => {

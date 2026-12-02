@@ -13,18 +13,27 @@ import { label } from '../labels.js';
 
 defineProps<{ spec: UiSpec & { hideTitle?: boolean } }>();
 
+const SEMANTIC_KINDS = [
+  'status_card',
+  'metric_chart',
+  'task_list',
+  'task_timeline',
+  'agent_chat',
+  'tool_lease_board',
+  'artifact_list',
+  'observation_feed',
+  'memory_list',
+  'approval_card',
+  'provider_health',
+  'region_designer',
+];
+
 function isKnown(node: UiNode): boolean {
-  return [
-    'heading',
-    'text',
-    'stat',
-    'badge',
-    'list',
-    'table',
-    'link',
-    'button',
-    'section',
-  ].includes(node.kind);
+  return (
+    ['heading', 'text', 'stat', 'badge', 'list', 'table', 'link', 'button', 'section'].includes(
+      node.kind,
+    ) || SEMANTIC_KINDS.includes(node.kind)
+  );
 }
 </script>
 
@@ -93,6 +102,31 @@ function isKnown(node: UiNode): boolean {
             v-if="node.children"
             :spec="{ title: '', nodes: node.children, hideTitle: true }"
           />
+        </section>
+
+        <section v-else class="gen-component">
+          <header class="gen-component-head">
+            <h5 class="gen-heading">{{ node.title }}</h5>
+            <span class="chip">{{ label(node.kind) }}</span>
+          </header>
+          <p v-if="node.data_binding" class="faint gen-binding">
+            数据：{{ node.data_binding.path }}
+          </p>
+          <p v-if="node.loading_state" class="faint">加载：{{ node.loading_state }}</p>
+          <p v-if="node.empty_state" class="faint">空状态：{{ node.empty_state }}</p>
+          <p v-if="node.error_state" class="faint">错误：{{ node.error_state }}</p>
+          <p v-if="node.stale_state" class="faint">过期：{{ node.stale_state }}</p>
+          <div v-if="node.actions && node.actions.length > 0" class="gen-actions">
+            <button
+              v-for="(action, actionIndex) in node.actions"
+              :key="actionIndex"
+              class="ghost"
+              disabled
+              :title="`声明的动作：${label(action.kind)}`"
+            >
+              {{ action.label ?? label(action.kind) }}
+            </button>
+          </div>
         </section>
       </template>
       <p v-else class="faint gen-unknown">不支持的节点类型「{{ node.kind }}」未渲染</p>
@@ -178,6 +212,34 @@ function isKnown(node: UiNode): boolean {
 .gen-section {
   display: grid;
   gap: 6px;
+}
+
+.gen-component {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.gen-component-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gen-binding {
+  font-size: 10.5px;
+  font-family: var(--mono);
+}
+
+.gen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
 }
 
 .gen-unknown {

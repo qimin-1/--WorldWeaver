@@ -87,6 +87,71 @@ function blueprintInput(overrides: Partial<BlueprintInput> = {}): BlueprintInput
 }
 
 describe('declarative UI validation (§35.11)', () => {
+  it('accepts a semantic component with the §50 common properties', () => {
+    const spec = {
+      title: 'Region status',
+      nodes: [
+        {
+          kind: 'status_card',
+          component_id: 'status.region.health',
+          title: '区域状态',
+          data_binding: { source: 'projection', path: 'projection.regions' },
+          permission: 'region.read',
+          refresh: { interval_seconds: 30, on_event: true },
+          empty_state: '暂无区域',
+          error_state: '加载失败',
+          loading_state: '加载中',
+          stale_state: '数据可能已过期',
+          actions: [{ kind: 'refresh', label: '刷新', risk: 'R1' }],
+        },
+      ],
+    };
+    expect(validateUiSpec(spec)).toEqual([]);
+  });
+
+  it('refuses a semantic component without a published data binding', () => {
+    const problems = validateUiSpec({
+      title: 'x',
+      nodes: [{ kind: 'task_list', component_id: 'list.tasks', title: '任务', actions: [] }],
+    });
+    expect(problems).toEqual(expect.arrayContaining([expect.stringContaining('data_binding')]));
+  });
+
+  it('refuses an arbitrary URL or javascript binding path', () => {
+    const problems = validateUiSpec({
+      title: 'x',
+      nodes: [
+        {
+          kind: 'observation_feed',
+          component_id: 'feed.observations',
+          title: '观察',
+          data_binding: { source: 'api', path: 'javascript:alert(1)' },
+          actions: [],
+        },
+      ],
+    });
+    expect(problems).toEqual(
+      expect.arrayContaining([expect.stringContaining('data_binding.path')]),
+    );
+  });
+
+  it('refuses an unknown common field on a semantic component', () => {
+    const problems = validateUiSpec({
+      title: 'x',
+      nodes: [
+        {
+          kind: 'approval_card',
+          component_id: 'card.approval',
+          title: '审批',
+          data_binding: { source: 'projection', path: 'projection.approvals' },
+          actions: [],
+          script: 'alert(1)',
+        },
+      ],
+    });
+    expect(problems).toEqual(expect.arrayContaining([expect.stringContaining('script')]));
+  });
+
   it('accepts a closed-set tree', () => {
     expect(validateUiSpec(uiSpec)).toEqual([]);
   });
