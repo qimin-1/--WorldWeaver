@@ -77,6 +77,9 @@ importers:
       '@world-harness/agents':
         specifier: workspace:*
         version: link:../../packages/agents
+      '@world-harness/artifacts':
+        specifier: workspace:*
+        version: link:../../packages/artifacts
       '@world-harness/capabilities':
         specifier: workspace:*
         version: link:../../packages/capabilities
@@ -92,9 +95,18 @@ importers:
       '@world-harness/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+      '@world-harness/knowledge':
+        specifier: workspace:*
+        version: link:../../packages/knowledge
+      '@world-harness/memories':
+        specifier: workspace:*
+        version: link:../../packages/memories
       '@world-harness/models':
         specifier: workspace:*
         version: link:../../packages/models
+      '@world-harness/nodes':
+        specifier: workspace:*
+        version: link:../../packages/nodes
       '@world-harness/observations':
         specifier: workspace:*
         version: link:../../packages/observations
@@ -131,6 +143,9 @@ importers:
       '@world-harness/regions':
         specifier: workspace:*
         version: link:../../packages/regions
+      '@world-harness/schemas':
+        specifier: workspace:*
+        version: link:../../packages/schemas
       '@world-harness/simulations':
         specifier: workspace:*
         version: link:../../packages/simulations
@@ -171,6 +186,21 @@ importers:
       vue-tsc:
         specifier: ^3.1.4
         version: 3.3.14(typescript@5.9.3)
+
+  apps/worker:
+    dependencies:
+      '@world-harness/events':
+        specifier: workspace:*
+        version: link:../../packages/events
+      '@world-harness/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+      '@world-harness/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
 
   packages/agents:
     dependencies:
@@ -256,12 +286,24 @@ importers:
 
   packages/kernel:
     dependencies:
+      '@world-harness/capabilities':
+        specifier: workspace:*
+        version: link:../capabilities
       '@world-harness/events':
         specifier: workspace:*
         version: link:../events
+      '@world-harness/nodes':
+        specifier: workspace:*
+        version: link:../nodes
+      '@world-harness/policies':
+        specifier: workspace:*
+        version: link:../policies
       '@world-harness/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@world-harness/regions':
+        specifier: workspace:*
+        version: link:../regions
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
@@ -304,6 +346,12 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
+
+  packages/net:
+    dependencies:
+      '@world-harness/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/nodes:
     dependencies:
@@ -355,6 +403,15 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
 
+  packages/schemas:
+    dependencies:
+      '@world-harness/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+
   packages/simulations:
     dependencies:
       '@world-harness/events':
@@ -391,6 +448,12 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
 
+  packages/testing:
+    dependencies:
+      '@world-harness/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/ui-projection:
     dependencies:
       '@world-harness/events':
@@ -399,6 +462,9 @@ importers:
       '@world-harness/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@world-harness/schemas':
+        specifier: workspace:*
+        version: link:../schemas
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
@@ -453,6 +519,9 @@ importers:
       '@world-harness/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@world-harness/schemas':
+        specifier: workspace:*
+        version: link:../../packages/schemas
       '@world-harness/tasks':
         specifier: workspace:*
         version: link:../../packages/tasks
@@ -501,6 +570,9 @@ importers:
       '@world-harness/events':
         specifier: workspace:*
         version: link:../../packages/events
+      '@world-harness/net':
+        specifier: workspace:*
+        version: link:../../packages/net
       '@world-harness/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -521,6 +593,15 @@ importers:
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
 
   regions/quant:
+    dependencies:
+      '@world-harness/capabilities':
+        specifier: workspace:*
+        version: link:../../packages/capabilities
+      '@world-harness/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+
+  regions/server-management:
     dependencies:
       '@world-harness/capabilities':
         specifier: workspace:*

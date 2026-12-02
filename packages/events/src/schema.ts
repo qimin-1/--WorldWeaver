@@ -498,6 +498,48 @@ export const regionDeployments = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Region migration (§30.5): a run, not a flag on the region
+// ---------------------------------------------------------------------------
+
+/**
+ * One physical migration of a region between nodes.
+ *
+ * The stage list is the state machine from §30.5. A partial unique index allows at most one
+ * non-terminal run per region, so two operators cannot race two migrations onto the same region.
+ */
+export const regionMigrations = pgTable(
+  'region_migrations',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    regionId: text('region_id').notNull(),
+    fromNodeId: text('from_node_id'),
+    toNodeId: text('to_node_id').notNull(),
+    stage: text('stage').notNull().default('requested'),
+    /** Maintenance window, data plan, snapshot reference, read-only policy (§30.5, §39.2). */
+    plan: jsonb('plan').notNull(),
+    requestedBy: text('requested_by').notNull(),
+    reason: text('reason').notNull(),
+    failureReason: text('failure_reason'),
+    requestedAt: timestamp('requested_at', { withTimezone: true, mode: 'date' }).notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true, mode: 'date' }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    version: version(),
+  },
+  (t) => [
+    index('region_migrations_region_idx').on(t.tenantId, t.regionId, t.requestedAt),
+    uniqueIndex('region_migrations_active_uq')
+      .on(t.tenantId, t.regionId)
+      .where(sql`${t.stage} not in ('completed','cancelled','manual_recovery')`),
+    check(
+      'region_migrations_stage_ck',
+      sql`${t.stage} in ('requested','validating','snapshotting','draining','transferring','restoring','verifying','cutover','completed','rolling_back','manual_recovery','cancelled')`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Capabilities + providers (§18.2, §11)
 // ---------------------------------------------------------------------------
 
@@ -1093,6 +1135,31 @@ export const projectionCheckpoints = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [primaryKey({ columns: [t.tenantId, t.projectionName] })],
+);
+
+/**
+ * Per-user world layout (§25.2, §37.8 last line).
+ *
+ * Layout is a visual preference, not world state: saving it must never move an agent, migrate a
+ * region or touch the projection sequence. Keeping it in its own table is what makes that
+ * separation structural rather than a comment.
+ */
+export const worldLayouts = pgTable(
+  'world_layouts',
+  {
+    tenantId: text('tenant_id').notNull(),
+    principalId: text('principal_id').notNull(),
+    layoutVersion: integer('layout_version').notNull().default(1),
+    regions: jsonb('regions')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    viewport: jsonb('viewport')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.principalId] })],
 );
 
 // ---------------------------------------------------------------------------
@@ -1777,6 +1844,32 @@ export const regionBlueprints = pgTable(
     memoryScopes: jsonb('memory_scopes')
       .notNull()
       .default(sql`'[]'::jsonb`),
+    /**
+     * The governance sections required by §37.2. Stored separately from the creator's convenient
+     * fields (dataInputs/memoryScopes) because a blueprint can tighten them beyond those inputs;
+     * a missing section is a validation error, not a silent default at read time.
+     */
+    runtimeRequirements: jsonb('runtime_requirements')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    dataPolicy: jsonb('data_policy')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    memoryPolicy: jsonb('memory_policy')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    securityPolicy: jsonb('security_policy')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    testPlan: jsonb('test_plan')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    lifecyclePolicy: jsonb('lifecycle_policy')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    approvalPolicy: jsonb('approval_policy')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     capacity: jsonb('capacity')
       .notNull()
       .default(sql`'{}'::jsonb`),

@@ -19,8 +19,8 @@ import { createHash } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 
-import { newId, ProtocolError, type ClockAssessment } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
+import { newId, NODE_EVENTS, ProtocolError, type ClockAssessment } from '@world-harness/protocol';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 export interface EnrolmentToken {
@@ -71,6 +71,33 @@ export interface EnrolNodeInput {
   readonly capabilities: readonly { readonly name: string; readonly major: number }[];
   readonly constraints?: Record<string, unknown>;
   readonly nowMs?: number;
+}
+
+/** Node lifecycle facts (§21, §38.6): identity changes are auditable, heartbeats are not events. */
+async function appendNodeEvent(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly eventType: string;
+    readonly nodeId: string;
+    readonly data: Record<string, unknown>;
+    readonly nowMs: number;
+  },
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: new Date(input.nowMs).toISOString(),
+      received_at: new Date(input.nowMs).toISOString(),
+      source: { kind: 'system', id: 'node-registry' },
+      subject: { kind: 'node', id: input.nodeId },
+      sensitivity: 'internal',
+      event_type: input.eventType,
+      data: input.data,
+    },
+    newId(),
+  );
 }
 
 /**
@@ -138,6 +165,22 @@ export async function enrolNode(tx: Tx, input: EnrolNodeInput): Promise<NodeIden
       createdAt: new Date(nowMs),
     });
   }
+
+  await appendNodeEvent(tx, {
+    tenantId: token.tenantId,
+    eventType: NODE_EVENTS.enrolled,
+    nodeId,
+    nowMs,
+    data: {
+      node_id: nodeId,
+      slug: input.slug,
+      hostname: input.hostname,
+      os: input.os,
+      arch: input.arch,
+      agent_version: input.agentVersion,
+      capabilities: input.capabilities.map((capability) => capability.name),
+    },
+  });
 
   enrolments.delete(input.token);
 
@@ -282,6 +325,18 @@ export async function markStaleNodesOffline(
       .update(tables.nodes)
       .set({ online: false, status: 'offline', updatedAt: new Date(nowMs) })
       .where(eq(tables.nodes.id, row.id));
+
+    await appendNodeEvent(tx, {
+      tenantId,
+      eventType: NODE_EVENTS.offline,
+      nodeId: row.id,
+      nowMs,
+      data: {
+        node_id: row.id,
+        last_heartbeat_at: row.lastHeartbeatAt?.toISOString() ?? null,
+        stale_after_ms: staleAfterMs,
+      },
+    });
   }
 
   return stale.map((row) => row.id);
@@ -329,7 +384,7 @@ export async function revokeNode(
 
 /** The capabilities a node currently declares — used by the region capacity panel. */
 export async function declaredCapabilities(
-  tx: Tx,
+  tx: Db | Tx,
   tenantId: string,
   nodeId: string,
 ): Promise<readonly string[]> {
@@ -348,4 +403,99 @@ export async function declaredCapabilities(
 /** Test hook: forget issued tokens. */
 export function resetEnrolments(): void {
   enrolments.clear();
+}
+
+export interface AuthenticatedNode {
+  readonly nodeId: string;
+  readonly tenantId: string;
+  readonly status: string;
+}
+
+/**
+ * Authenticate a node message that is not a heartbeat (for example a command result).
+ *
+ * Same rules as `recordHeartbeat`: status is checked before the credential so a revoked node is
+ * refused regardless of what it presents, and the comparison uses the stored hash.
+ */
+export async function authenticateNode(
+  tx: Db | Tx,
+  nodeId: string,
+  credential: string,
+): Promise<AuthenticatedNode> {
+  const rows = await tx
+    .select({
+      tenantId: tables.nodes.tenantId,
+      status: tables.nodes.status,
+      credentialHash: tables.nodes.credentialHash,
+    })
+    .from(tables.nodes)
+    .where(eq(tables.nodes.id, nodeId))
+    .limit(1);
+
+  const node = rows[0];
+  if (node === undefined) {
+    throw new ProtocolError('AUTHENTICATION_FAILED', 'node is not enrolled');
+  }
+  if (node.status === 'revoked' || node.status === 'quarantined') {
+    throw new ProtocolError('NODE_REVOKED', `node is ${node.status}`, {
+      details: { status: node.status },
+    });
+  }
+  if (node.credentialHash === null || node.credentialHash !== hashCredential(credential)) {
+    throw new ProtocolError('AUTHENTICATION_FAILED', 'node credential is not valid');
+  }
+  return { nodeId, tenantId: node.tenantId, status: node.status };
+}
+
+export interface NodeView {
+  readonly node_id: string;
+  readonly slug: string;
+  readonly hostname: string;
+  readonly os: string;
+  readonly arch: string;
+  readonly agent_version: string;
+  readonly status: string;
+  readonly online: boolean;
+  readonly last_heartbeat_at: string | null;
+  readonly clock_offset_ms: number | null;
+  readonly capabilities: readonly string[];
+}
+
+async function toView(db: Db | Tx, row: typeof tables.nodes.$inferSelect): Promise<NodeView> {
+  const capabilities = await declaredCapabilities(db, row.tenantId, row.id);
+  return {
+    node_id: row.id,
+    slug: row.slug,
+    hostname: row.hostname,
+    os: row.os,
+    arch: row.arch,
+    agent_version: row.agentVersion,
+    status: row.status,
+    online: row.online,
+    last_heartbeat_at: row.lastHeartbeatAt?.toISOString() ?? null,
+    clock_offset_ms: row.clockOffsetMs,
+    capabilities,
+  };
+}
+
+export async function listNodes(db: Db | Tx, tenantId: string): Promise<readonly NodeView[]> {
+  const rows = await db
+    .select()
+    .from(tables.nodes)
+    .where(eq(tables.nodes.tenantId, tenantId))
+    .orderBy(tables.nodes.slug);
+  return Promise.all(rows.map((row) => toView(db, row)));
+}
+
+export async function getNode(
+  db: Db | Tx,
+  tenantId: string,
+  nodeId: string,
+): Promise<NodeView | null> {
+  const rows = await db
+    .select()
+    .from(tables.nodes)
+    .where(and(eq(tables.nodes.tenantId, tenantId), eq(tables.nodes.id, nodeId)))
+    .limit(1);
+  return rows[0] === undefined ? null : toView(db, rows[0]);
 }

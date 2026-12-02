@@ -19,6 +19,8 @@ import { and, eq, lt, sql } from 'drizzle-orm';
 import { APPROVAL_EVENTS, ProtocolError, newId } from '@world-harness/protocol';
 import { EventStore, canonicalJson, tables, type Tx } from '@world-harness/events';
 
+import { recordPolicyDecision } from './decisions.js';
+
 export interface ProposeApprovalInput {
   readonly tenantId: string;
   readonly taskId: string;
@@ -129,6 +131,24 @@ export async function proposeApproval(
     newId(),
   );
 
+  await recordPolicyDecision(tx, {
+    tenantId: input.tenantId,
+    principalId: input.requestedBy,
+    action: 'approval.request',
+    resourceType: 'approval',
+    resourceId: approvalId,
+    contextSummary: {
+      capability: input.capability,
+      risk: input.risk,
+      preview_keys: Object.keys(input.preview),
+      proposal_hash: proposalHash,
+    },
+    policyVersion: input.policyVersion,
+    decision: 'allow',
+    reason: 'a human approval was requested for a high-risk action',
+    occurredAt: new Date(input.nowMs).toISOString(),
+  });
+
   return { approvalId, proposalHash, expiresAt: expiresAt.toISOString() };
 }
 
@@ -158,25 +178,50 @@ export async function decideApproval(
     throw new ProtocolError('APPROVAL_MISSING', 'no such approval');
   }
 
+  /** One place to record the decision, so every branch leaves the same audit shape. */
+  const audit = async (decision: 'allow' | 'deny', reason: string): Promise<void> => {
+    await recordPolicyDecision(tx, {
+      tenantId: input.tenantId,
+      principalId: input.decidedBy,
+      action: 'approval.decide',
+      resourceType: 'approval',
+      resourceId: row.id,
+      contextSummary: {
+        capability: row.capabilityName,
+        risk: row.risk,
+        approval_status: row.status,
+        proposal_hash: input.proposalHash ?? row.proposalHash,
+      },
+      policyVersion: row.policyVersion,
+      decision,
+      reason,
+      occurredAt: new Date(input.nowMs).toISOString(),
+    });
+  };
+
   // The requester may never decide their own request (§13.3). This is checked before state so a
   // self-approval is refused even on an already-decided row.
   if (row.requestedBy === input.decidedBy) {
+    await audit('deny', 'the requester cannot decide their own approval');
     throw new ProtocolError('PERMISSION_DENIED', 'the requester cannot decide their own approval');
   }
 
   if (input.proposalHash !== undefined && input.proposalHash !== row.proposalHash) {
+    await audit('deny', 'the proposal hash changed since it was shown');
     throw new ProtocolError('APPROVAL_STALE', 'the proposal changed since it was shown', {
       details: { reason: 'hash_mismatch' },
     });
   }
 
   if (row.consumedAt !== null || row.status === 'consumed') {
+    await audit('deny', 'the approval was already consumed');
     throw new ProtocolError('APPROVAL_STALE', 'this approval was already used', {
       details: { reason: 'already_consumed' },
     });
   }
 
   if (row.status !== 'awaiting_user') {
+    await audit('deny', `the approval is not open (${row.status})`);
     throw new ProtocolError('APPROVAL_STALE', 'this approval is no longer open', {
       details: { reason: row.status },
     });
@@ -189,6 +234,7 @@ export async function decideApproval(
       .set({ status: 'expired', updatedAt: new Date(input.nowMs) })
       .where(eq(tables.approvals.id, row.id));
     await appendDecisionEvent(tx, row, APPROVAL_EVENTS.expired, {}, input.nowMs);
+    await audit('deny', 'the approval expired before the decision');
     throw new ProtocolError('APPROVAL_STALE', 'this approval expired', {
       details: { reason: 'expired' },
     });
@@ -212,6 +258,11 @@ export async function decideApproval(
     input.decision === 'approve' ? APPROVAL_EVENTS.approved : APPROVAL_EVENTS.rejected,
     { decided_by: input.decidedBy, policy_version: row.policyVersion },
     input.nowMs,
+  );
+
+  await audit(
+    'allow',
+    `the approval was ${input.decision === 'approve' ? 'granted' : 'rejected'} by the decision maker`,
   );
 
   return { status, taskId: row.taskId };

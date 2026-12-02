@@ -75,6 +75,12 @@ function demoBlueprint(): Record<string, unknown> {
       ],
     },
     tests: ['contract:demo.items.read.v1'],
+    testPlan: {
+      contract: ['contract:demo.items.read.v1'],
+      fault: ['fault:timeout:demo.items.read.v1'],
+      security: ['security:no-write'],
+      recovery: ['recovery:restart'],
+    },
     rolloutPlan: { steps: ['canary', 'activate'] },
     exitPlan: {
       steps: ['停止任务', '导出固定数据'],

@@ -17,7 +17,7 @@
  *    the renderer decides how to draw it. An animation completing never changes the projection.
  */
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 
 import { SENSITIVITY_RANK, type Sensitivity } from '@world-harness/protocol';
 import type { Db } from '@world-harness/events';
@@ -138,6 +138,8 @@ export interface WorldView {
   readonly projection_version: 1;
   /** The sequence the snapshot reflects; a client compares this against live events (§24.2). */
   readonly as_of_sequence: number;
+  /** The id of the newest committed event the snapshot reflects, or null for an empty world. */
+  readonly as_of_event_id: string | null;
   readonly generated_at: string;
   readonly viewer_principal: string;
   readonly permissions: {
@@ -378,10 +380,12 @@ export async function buildWorldView(db: Db, options: ProjectionOptions): Promis
   }
 
   const resultUnknown = taskRows.filter((task) => task.status === 'result_unknown').length;
+  const head = await latestHead(db, options.tenantId);
 
   return {
     projection_version: 1,
-    as_of_sequence: await latestSequence(db, options.tenantId),
+    as_of_sequence: head.sequence,
+    as_of_event_id: head.eventId,
     generated_at: new Date(nowMs).toISOString(),
     viewer_principal: options.viewerPrincipalId,
     permissions: {
@@ -466,12 +470,18 @@ function maskValue(value: string): string {
  * world moved: approving a risk action bumps an approval's sequence to 1 while the newest task
  * event is at 3. `global_seq` is the commit-order identity across all aggregates.
  */
-async function latestSequence(db: Db, tenantId: string): Promise<number> {
+async function latestHead(
+  db: Db,
+  tenantId: string,
+): Promise<{ readonly sequence: number; readonly eventId: string | null }> {
   const rows = await db
-    .select({ max: sql<string>`coalesce(max(${tables.events.globalSeq}), 0)` })
+    .select({ sequence: tables.events.globalSeq, eventId: tables.events.eventId })
     .from(tables.events)
-    .where(eq(tables.events.tenantId, tenantId));
-  return Number(rows[0]?.max ?? 0);
+    .where(eq(tables.events.tenantId, tenantId))
+    .orderBy(desc(tables.events.globalSeq))
+    .limit(1);
+  const row = rows[0];
+  return { sequence: Number(row?.sequence ?? 0), eventId: row?.eventId ?? null };
 }
 
 /** Tasks in a region, for the region detail panel (§25.4). */

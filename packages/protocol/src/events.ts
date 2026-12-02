@@ -137,6 +137,12 @@ export const REGION_EVENTS = {
   /** Work stopped arriving; the region is finishing or reconciling what is in flight. */
   drainStarted: 'region.drain_started',
   migrationStarted: 'region.migration_started',
+  migrationRequested: 'region.migration_requested',
+  migrationStageChanged: 'region.migration_stage_changed',
+  migrationCompleted: 'region.migration_completed',
+  migrationFailed: 'region.migration_failed',
+  migrationRolledBack: 'region.migration_rolled_back',
+  migrationCancelled: 'region.migration_cancelled',
   versionActivated: 'region.version_activated',
   retired: 'region.retired',
 } as const;
@@ -216,9 +222,86 @@ export const VAULT_EVENTS = {
  * explicit gap rather than a silent partial history.
  */
 export const NODE_EVENTS = {
+  enrolled: 'node.enrolled',
+  heartbeat: 'node.heartbeat',
+  offline: 'node.offline',
+  commandResult: 'node.command_result',
   buffered: 'node.event_buffered',
   gapDetected: 'node.event_gap',
   reconnected: 'node.reconnected',
+} as const;
+
+/**
+ * Model-gateway events (§38.4): preparation, start, stream end, failure, cancellation, retry
+ * and usage are facts. The payload never carries the assembled prompt or the completion body —
+ * it carries references and counters, so an audit can reconstruct costs without re-reading
+ * private context.
+ */
+export const MODEL_EVENTS = {
+  requestPrepared: 'model.request_prepared',
+  requestStarted: 'model.request_started',
+  streamFinished: 'model.stream_finished',
+  requestFailed: 'model.request_failed',
+  requestCancelled: 'model.request_cancelled',
+  requestRetried: 'model.request_retried',
+  usageRecorded: 'model.usage_recorded',
+} as const;
+
+/**
+ * Perception events (§38.5): receipt, dedupe, twin update, staleness and candidate creation.
+ * A duplicate delivery is itself a fact (`observation.deduplicated`) because silent dedupe hides
+ * a broken connector.
+ */
+export const OBSERVATION_EVENTS = {
+  received: 'observation.received',
+  deduplicated: 'observation.deduplicated',
+  twinUpdated: 'observation.twin_updated',
+  stale: 'observation.stale',
+  candidateCreated: 'observation.candidate_created',
+  candidateMerged: 'observation.candidate_merged',
+} as const;
+
+/** Memory governance events (§38.5): every scope/version change is auditable. */
+export const MEMORY_EVENTS = {
+  proposed: 'memory.proposed',
+  approved: 'memory.approved',
+  activated: 'memory.activated',
+  superseded: 'memory.superseded',
+  expired: 'memory.expired',
+  corrected: 'memory.corrected',
+  deleted: 'memory.deleted',
+} as const;
+
+/** Knowledge lifecycle events (§38.5): draft, publish, expiry, withdrawal, re-review. */
+export const KNOWLEDGE_EVENTS = {
+  drafted: 'knowledge.drafted',
+  published: 'knowledge.published',
+  expired: 'knowledge.expired',
+  withdrawn: 'knowledge.withdrawn',
+  needsReview: 'knowledge.needs_review',
+} as const;
+
+/** Optimisation and feedback facts (§13.4, §38.6): proposals are never self-approved. */
+export const OPTIMIZATION_EVENTS = {
+  proposed: 'optimization.proposed',
+  approved: 'optimization.approved',
+  tested: 'optimization.tested',
+  canaryStarted: 'optimization.canary_started',
+  applied: 'optimization.applied',
+  rolledBack: 'optimization.rolled_back',
+  rejected: 'optimization.rejected',
+} as const;
+
+export const FEEDBACK_EVENTS = {
+  recorded: 'feedback.recorded',
+  linked: 'feedback.linked',
+} as const;
+
+/** Verification facts (§13.2, §37.6): a conclusion is never folded into `task.completed`. */
+export const VERIFICATION_EVENTS = {
+  started: 'verification.started',
+  completed: 'verification.completed',
+  failed: 'verification.failed',
 } as const;
 
 export const ALL_KNOWN_EVENT_TYPES: readonly string[] = [

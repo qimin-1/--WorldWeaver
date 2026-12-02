@@ -12,6 +12,8 @@
  * *itself* down without holding up the others.
  */
 
+import { assertSafeHttpUrl, safeFetch } from '@world-harness/net';
+
 import type { FetchPageResult, NewsConnector, RawNewsItem } from './types.js';
 
 /** A connector that serves a fixed list — tests and the seeded demo. */
@@ -35,8 +37,11 @@ export class ConnectorRateLimited extends Error {
 }
 
 export interface HttpFeedOptions {
-  /** Injected so tests exercise the real parsing and error mapping without a network. */
-  readonly fetchImpl: typeof fetch;
+  /**
+   * Injected so tests exercise the real parsing and error mapping without a network.
+   * Defaults to `safeFetch`, which validates the URL, its DNS answers and every redirect (T-05).
+   */
+  readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
 }
 
@@ -50,14 +55,22 @@ export interface HttpFeedOptions {
  */
 export class HttpFeedConnector implements NewsConnector {
   readonly kind = 'http_json';
+  private readonly options: HttpFeedOptions;
+  private readonly fetchImpl: typeof fetch;
 
-  constructor(private readonly options: HttpFeedOptions) {}
+  constructor(options: HttpFeedOptions) {
+    this.options = options;
+    this.fetchImpl = options.fetchImpl ?? safeFetch;
+  }
 
   async fetchPage(input: {
     sourceUrl: string;
     cursor: string | null;
     nowMs: number;
   }): Promise<FetchPageResult> {
+    // Validate even when a test injects a fetch: the check is part of the connector's contract,
+    // not of the default transport.
+    assertSafeHttpUrl(input.sourceUrl);
     const url = new URL(input.sourceUrl);
     if (input.cursor !== null) url.searchParams.set('cursor', input.cursor);
 
@@ -66,7 +79,7 @@ export class HttpFeedConnector implements NewsConnector {
 
     let response: Response;
     try {
-      response = await this.options.fetchImpl(url.toString(), {
+      response = await this.fetchImpl(url.toString(), {
         signal: controller.signal,
         headers: { accept: 'application/json' },
       });

@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "test:e2e": "node scripts/mobile-approval.e2e.mjs",
     "test:e2e:agents": "node scripts/agent-chat.e2e.mjs",
+    "worker": "node apps/worker/dist/main.js",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
   },
   "devDependencies": {

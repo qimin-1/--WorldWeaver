@@ -12,6 +12,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { newId } from '@world-harness/protocol';
+import { assertSafeHttpUrl } from '@world-harness/net';
 import { tables, type Db, type Tx } from '@world-harness/events';
 
 import { canonicalizeUrl, contentHashOf, dedupeKeyFor } from './canonical.js';
@@ -63,7 +64,9 @@ export async function addSource(
     readonly quietHours?: { startHour: number; endHour: number };
   },
 ): Promise<NewsSourceRow> {
-  // Validate the URL now, so a typo is a rejected source rather than a nightly failure.
+  // Validate the URL now, so a typo (or an SSRF attempt) is a rejected source rather than a nightly
+  // failure. The fetch layer still revalidates redirects; this is the registration-time gate.
+  assertSafeHttpUrl(input.url);
   canonicalizeUrl(input.url);
 
   const [row] = await tx

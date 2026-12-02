@@ -50,6 +50,15 @@ const booleanish = z.preprocess((value) => {
   return value;
 }, z.boolean());
 
+/** Same spellings, but an unset value means "on" (the inline worker default). */
+const booleanishDefaultTrue = z.preprocess((value) => {
+  if (value === undefined || value === '') return true;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  return value;
+}, z.boolean());
+
 const port = z.coerce.number().int().min(1).max(65_535);
 
 const rawSchema = z.object({
@@ -97,6 +106,13 @@ const rawSchema = z.object({
 
   WH_LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   WH_LOG_INCLUDE_SENSITIVE_PAYLOADS: booleanish,
+
+  /**
+   * The coordination loop runs inside the server by default (single-process deployment). Set to
+   * `false` when a standalone `apps/worker` process drains the outbox and runs the sweeps.
+   */
+  WH_WORKER_INLINE: booleanishDefaultTrue,
+  WH_WORKER_INTERVAL_MS: z.coerce.number().int().min(1000).max(600_000).default(15_000),
 });
 
 export interface DatabaseConfig {
@@ -148,6 +164,7 @@ export interface AppConfig {
     readonly key: Buffer | null;
   };
   readonly logging: { readonly level: string; readonly includeSensitivePayloads: boolean };
+  readonly worker: { readonly inline: boolean; readonly intervalMs: number };
 }
 
 /** Thrown at startup when the environment is unsafe or incomplete (§32.2). */
@@ -285,6 +302,10 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       level: raw.WH_LOG_LEVEL,
       includeSensitivePayloads: raw.WH_LOG_INCLUDE_SENSITIVE_PAYLOADS,
     },
+    worker: {
+      inline: raw.WH_WORKER_INLINE,
+      intervalMs: raw.WH_WORKER_INTERVAL_MS,
+    },
   });
 }
 
@@ -315,5 +336,6 @@ export function describeConfig(config: AppConfig): Record<string, unknown> {
     regions: config.regions,
     vault: { dir: config.vault.dir, key: config.vault.key === null ? null : '<redacted>' },
     logging: config.logging,
+    worker: config.worker,
   };
 }

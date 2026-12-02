@@ -22,11 +22,12 @@ import {
   assessClock,
   assessFreshness,
   newId,
+  OBSERVATION_EVENTS,
   type ClockAssessment,
   type FreshnessVerdict,
   type Sensitivity,
 } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 export interface ObservationInput {
@@ -90,6 +91,41 @@ function stableStringify(value: unknown): string {
 }
 
 /**
+ * Perception events are facts too (§38.5).
+ *
+ * Appended in the caller's transaction, so a rolled-back intake leaves no claim that the centre
+ * saw something. Payloads carry identifiers and classifications only; the raw body stays in the
+ * observation row or its artifact reference.
+ */
+async function appendPerceptionEvent(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly eventType: string;
+    readonly subjectKind: string;
+    readonly subjectId: string;
+    readonly sensitivity: Sensitivity;
+    readonly occurredAt: string;
+    readonly data: Record<string, unknown>;
+  },
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: input.occurredAt,
+      received_at: new Date().toISOString(),
+      source: { kind: 'system', id: 'observation-intake' },
+      subject: { kind: input.subjectKind, id: input.subjectId },
+      sensitivity: input.sensitivity,
+      event_type: input.eventType,
+      data: input.data,
+    },
+    newId(),
+  );
+}
+
+/**
  * Record an observation.
  *
  * Duplicates are detected by the unique index rather than a pre-read: two connectors delivering
@@ -122,6 +158,21 @@ export async function recordObservation(tx: Tx, input: ObservationInput): Promis
           eq(tables.observations.id, existing[0].id),
         ),
       );
+
+    await appendPerceptionEvent(tx, {
+      tenantId: input.tenantId,
+      eventType: OBSERVATION_EVENTS.deduplicated,
+      subjectKind: 'observation',
+      subjectId: existing[0].id,
+      sensitivity: input.sensitivity ?? 'internal',
+      occurredAt: input.occurredAt,
+      data: {
+        observation_id: existing[0].id,
+        connector_id: input.connectorId,
+        dedup_key: dedupKey,
+        clock_suspect: clock.suspect,
+      },
+    });
 
     return { observationId: existing[0].id, outcome: 'merged', clock, dedupKey };
   }
@@ -164,11 +215,46 @@ export async function recordObservation(tx: Tx, input: ObservationInput): Promis
         )
         .limit(1);
       if (winner[0] !== undefined) {
+        await appendPerceptionEvent(tx, {
+          tenantId: input.tenantId,
+          eventType: OBSERVATION_EVENTS.deduplicated,
+          subjectKind: 'observation',
+          subjectId: winner[0].id,
+          sensitivity: input.sensitivity ?? 'internal',
+          occurredAt: input.occurredAt,
+          data: {
+            observation_id: winner[0].id,
+            connector_id: input.connectorId,
+            dedup_key: dedupKey,
+            clock_suspect: clock.suspect,
+          },
+        });
         return { observationId: winner[0].id, outcome: 'merged', clock, dedupKey };
       }
     }
     throw err;
   }
+
+  await appendPerceptionEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OBSERVATION_EVENTS.received,
+    subjectKind: 'observation',
+    subjectId: id,
+    sensitivity: input.sensitivity ?? 'internal',
+    occurredAt: input.occurredAt,
+    data: {
+      observation_id: id,
+      connector_id: input.connectorId,
+      external_id: input.externalId,
+      subject_type: input.subjectType,
+      subject_id: input.subjectId,
+      observation_type: input.observationType,
+      occurred_at: input.occurredAt,
+      received_at: input.receivedAt,
+      clock_suspect: clock.suspect,
+      dedup_key: dedupKey,
+    },
+  });
 
   return { observationId: id, outcome: 'inserted', clock, dedupKey };
 }
@@ -310,6 +396,24 @@ export async function updateTwin(
     new Date(nowMs),
   );
 
+  await appendPerceptionEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OBSERVATION_EVENTS.twinUpdated,
+    subjectKind: 'digital_twin',
+    subjectId: `${input.subjectType}:${input.subjectId}`,
+    sensitivity: 'internal',
+    occurredAt: input.observedAt,
+    data: {
+      subject_type: input.subjectType,
+      subject_id: input.subjectId,
+      source_id: input.sourceId,
+      fields: Object.keys(input.state),
+      conflicts: conflicts.length,
+      source_online: sourceOnline,
+      stale: freshness.stale,
+    },
+  });
+
   return {
     state: merged,
     conflicts,
@@ -321,7 +425,7 @@ export async function updateTwin(
 
 /** Read a twin, reporting freshness rather than implying the values are live (§6.3). */
 export async function readTwin(
-  tx: Tx,
+  tx: Db | Tx,
   tenantId: string,
   subjectType: string,
   subjectId: string,
@@ -362,7 +466,7 @@ export async function readTwin(
 
 /** Recent observations for a subject, newest first — powers the region panel. */
 export async function recentObservations(
-  tx: Tx,
+  tx: Db | Tx,
   tenantId: string,
   subjectId: string,
   limit = 20,
@@ -436,6 +540,21 @@ export async function recordCandidate(
             eq(tables.actionCandidates.id, row.id),
           ),
         );
+      await appendPerceptionEvent(tx, {
+        tenantId: input.tenantId,
+        eventType: OBSERVATION_EVENTS.candidateMerged,
+        subjectKind: 'action_candidate',
+        subjectId: row.id,
+        sensitivity: 'internal',
+        occurredAt: new Date().toISOString(),
+        data: {
+          candidate_id: row.id,
+          kind: input.kind,
+          dedup_key: input.dedupKey,
+          subject_type: input.subjectType,
+          subject_id: input.subjectId,
+        },
+      });
       return { id: row.id, outcome: 'updated' };
     }
     // A dismissed or converted candidate that recurs is a NEW candidate: the user's earlier
@@ -454,6 +573,22 @@ export async function recordCandidate(
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    await appendPerceptionEvent(tx, {
+      tenantId: input.tenantId,
+      eventType: OBSERVATION_EVENTS.candidateCreated,
+      subjectKind: 'action_candidate',
+      subjectId: id,
+      sensitivity: 'internal',
+      occurredAt: new Date().toISOString(),
+      data: {
+        candidate_id: id,
+        kind: input.kind,
+        dedup_key: input.dedupKey,
+        subject_type: input.subjectType,
+        subject_id: input.subjectId,
+        recreated: true,
+      },
+    });
     return { id, outcome: 'created' };
   }
 
@@ -470,6 +605,21 @@ export async function recordCandidate(
     taskId: null,
     createdAt: new Date(),
     updatedAt: new Date(),
+  });
+  await appendPerceptionEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OBSERVATION_EVENTS.candidateCreated,
+    subjectKind: 'action_candidate',
+    subjectId: id,
+    sensitivity: 'internal',
+    occurredAt: new Date().toISOString(),
+    data: {
+      candidate_id: id,
+      kind: input.kind,
+      dedup_key: input.dedupKey,
+      subject_type: input.subjectType,
+      subject_id: input.subjectId,
+    },
   });
   return { id, outcome: 'created' };
 }
@@ -490,4 +640,103 @@ export async function convertCandidate(
         eq(tables.actionCandidates.id, candidateId),
       ),
     );
+}
+
+// ---------------------------------------------------------------------------
+// Read models (§29.2 `/observations/*`)
+// ---------------------------------------------------------------------------
+
+export interface ObservationView {
+  readonly observation_id: string;
+  readonly connector_id: string;
+  readonly subject_type: string;
+  readonly subject_id: string;
+  readonly observation_type: string;
+  readonly occurred_at: string;
+  readonly observed_at: string;
+  readonly received_at: string;
+  readonly sensitivity: string;
+  readonly quality_flags: readonly string[];
+  readonly clock_suspect: boolean;
+  readonly normalized_data: Record<string, unknown>;
+}
+
+export async function listObservations(
+  db: Db | Tx,
+  tenantId: string,
+  options: {
+    readonly subjectId?: string;
+    readonly observationType?: string;
+    readonly limit?: number;
+  } = {},
+): Promise<readonly ObservationView[]> {
+  const conditions = [eq(tables.observations.tenantId, tenantId)];
+  if (options.subjectId !== undefined) {
+    conditions.push(eq(tables.observations.subjectId, options.subjectId));
+  }
+  if (options.observationType !== undefined) {
+    conditions.push(eq(tables.observations.observationType, options.observationType));
+  }
+
+  const rows = await db
+    .select()
+    .from(tables.observations)
+    .where(and(...conditions))
+    .orderBy(desc(tables.observations.occurredAt))
+    .limit(Math.min(options.limit ?? 100, 500));
+
+  return rows.map((row) => ({
+    observation_id: row.id,
+    connector_id: row.connectorId,
+    subject_type: row.subjectType,
+    subject_id: row.subjectId,
+    observation_type: row.observationType,
+    occurred_at: row.occurredAt.toISOString(),
+    observed_at: row.observedAt.toISOString(),
+    received_at: row.receivedAt.toISOString(),
+    sensitivity: row.sensitivity,
+    quality_flags: row.qualityFlags as string[],
+    clock_suspect: row.clockSuspect,
+    normalized_data: row.normalizedData as Record<string, unknown>,
+  }));
+}
+
+export interface CandidateView {
+  readonly candidate_id: string;
+  readonly subject_type: string;
+  readonly subject_id: string;
+  readonly kind: string;
+  readonly status: string;
+  readonly task_id: string | null;
+  readonly payload: Record<string, unknown>;
+  readonly created_at: string;
+}
+
+export async function listCandidates(
+  db: Db | Tx,
+  tenantId: string,
+  options: { readonly status?: string; readonly limit?: number } = {},
+): Promise<readonly CandidateView[]> {
+  const conditions = [eq(tables.actionCandidates.tenantId, tenantId)];
+  if (options.status !== undefined) {
+    conditions.push(eq(tables.actionCandidates.status, options.status));
+  }
+
+  const rows = await db
+    .select()
+    .from(tables.actionCandidates)
+    .where(and(...conditions))
+    .orderBy(desc(tables.actionCandidates.createdAt))
+    .limit(Math.min(options.limit ?? 100, 500));
+
+  return rows.map((row) => ({
+    candidate_id: row.id,
+    subject_type: row.subjectType,
+    subject_id: row.subjectId,
+    kind: row.kind,
+    status: row.status,
+    task_id: row.taskId,
+    payload: row.payload as Record<string, unknown>,
+    created_at: row.createdAt.toISOString(),
+  }));
 }

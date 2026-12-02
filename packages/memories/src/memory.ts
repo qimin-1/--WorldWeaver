@@ -21,8 +21,8 @@
 
 import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
-import { newId, ProtocolError, type Sensitivity } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
+import { newId, MEMORY_EVENTS, ProtocolError, type Sensitivity } from '@world-harness/protocol';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 export const MEMORY_SCOPES = ['instance', 'task', 'agent', 'region', 'global', 'user'] as const;
@@ -59,6 +59,38 @@ export function assertNotAuthorisation(content: string): void {
       { details: { hint: 'create or update a policy instead of a memory' } },
     );
   }
+}
+
+/**
+ * Memory events (§38.5). The payload carries the scope, owner and version — never the content:
+ * an event is readable by a wider audience than the memory itself, and a title leak is still a
+ * leak (§16.6).
+ */
+async function appendMemoryEvent(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly eventType: string;
+    readonly memoryId: string;
+    readonly sensitivity: Sensitivity;
+    readonly occurredAt: string;
+    readonly data: Record<string, unknown>;
+  },
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: input.occurredAt,
+      received_at: new Date().toISOString(),
+      source: { kind: 'system', id: 'memory-governance' },
+      subject: { kind: 'memory', id: input.memoryId },
+      sensitivity: input.sensitivity,
+      event_type: input.eventType,
+      data: input.data,
+    },
+    newId(),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +201,34 @@ export async function proposeMemory(tx: Tx, input: ProposeMemoryInput): Promise<
     createdAt: now,
   });
 
+  const memoryData = {
+    scope: input.scope,
+    owner_id: input.ownerId,
+    kind: input.kind,
+    version: 1,
+    requires_approval: input.requiresApproval === true,
+  };
+
+  await appendMemoryEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: MEMORY_EVENTS.proposed,
+    memoryId: id,
+    sensitivity: input.sensitivity ?? 'internal',
+    occurredAt: now.toISOString(),
+    data: memoryData,
+  });
+
+  if (status === 'active') {
+    await appendMemoryEvent(tx, {
+      tenantId: input.tenantId,
+      eventType: MEMORY_EVENTS.activated,
+      memoryId: id,
+      sensitivity: input.sensitivity ?? 'internal',
+      occurredAt: now.toISOString(),
+      data: memoryData,
+    });
+  }
+
   return { id, version: 1, status, scope: input.scope, content };
 }
 
@@ -266,6 +326,30 @@ export async function supersedeMemory(
     embeddingRef: null,
     createdAt: now,
     updatedAt: now,
+  });
+
+  const supersedeData = {
+    scope: current.scope,
+    owner_id: current.ownerId,
+    version: nextVersion,
+  };
+
+  await appendMemoryEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: MEMORY_EVENTS.superseded,
+    memoryId: input.memoryId,
+    sensitivity: current.sensitivity as Sensitivity,
+    occurredAt: now.toISOString(),
+    data: { ...supersedeData, replaced_by: replacementId },
+  });
+
+  await appendMemoryEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: MEMORY_EVENTS.corrected,
+    memoryId: replacementId,
+    sensitivity: current.sensitivity as Sensitivity,
+    occurredAt: now.toISOString(),
+    data: { ...supersedeData, supersedes: input.memoryId },
   });
 
   return {
@@ -436,9 +520,21 @@ export async function deleteMemory(
       embeddingRef: null,
     })
     .where(and(eq(tables.memories.tenantId, tenantId), eq(tables.memories.id, memoryId)))
-    .returning({ id: tables.memories.id });
+    .returning({ id: tables.memories.id, sensitivity: tables.memories.sensitivity });
 
-  return rows.length > 0;
+  const deleted = rows[0];
+  if (deleted === undefined) return false;
+
+  await appendMemoryEvent(tx, {
+    tenantId,
+    eventType: MEMORY_EVENTS.deleted,
+    memoryId,
+    sensitivity: deleted.sensitivity as Sensitivity,
+    occurredAt: new Date(nowMs).toISOString(),
+    data: { memory_id: memoryId, deletion: 'soft', index_cleared: true },
+  });
+
+  return true;
 }
 
 /** Memories that are about to expire, for the retention task to review. */
@@ -463,4 +559,66 @@ export async function expiringMemories(
   return rows
     .filter((row): row is { id: string; expiresAt: Date } => row.expiresAt !== null)
     .map((row) => ({ id: row.id, expiresAt: row.expiresAt.toISOString() }));
+}
+
+export interface MemoryListView {
+  readonly memory_id: string;
+  readonly scope: MemoryScope;
+  readonly owner_id: string;
+  readonly kind: MemoryKind;
+  readonly content: string;
+  readonly status: string;
+  readonly version: number;
+  readonly sensitivity: Sensitivity;
+  readonly confidence: number;
+  readonly source_refs: readonly string[];
+  readonly created_by: string;
+  readonly created_at: string;
+  readonly expires_at: string | null;
+}
+
+/**
+ * Privileged listing for the memory-management panel.
+ *
+ * Unlike `recallMemories`, this is not a model-facing read: the caller has already passed the
+ * memory-management permission, and it includes proposed/superseded rows so governance is visible.
+ * It is still tenant-scoped and never crosses a tenant boundary.
+ */
+export async function listMemories(
+  db: Db | Tx,
+  tenantId: string,
+  options: {
+    readonly status?: string;
+    readonly scope?: MemoryScope;
+    readonly ownerId?: string;
+    readonly limit?: number;
+  } = {},
+): Promise<readonly MemoryListView[]> {
+  const conditions = [eq(tables.memories.tenantId, tenantId)];
+  if (options.status !== undefined) conditions.push(eq(tables.memories.status, options.status));
+  if (options.scope !== undefined) conditions.push(eq(tables.memories.scope, options.scope));
+  if (options.ownerId !== undefined) conditions.push(eq(tables.memories.ownerId, options.ownerId));
+
+  const rows = await db
+    .select()
+    .from(tables.memories)
+    .where(and(...conditions))
+    .orderBy(desc(tables.memories.createdAt))
+    .limit(Math.min(options.limit ?? 100, 500));
+
+  return rows.map((row) => ({
+    memory_id: row.id,
+    scope: row.scope as MemoryScope,
+    owner_id: row.ownerId,
+    kind: row.kind as MemoryKind,
+    content: row.content,
+    status: row.status,
+    version: row.currentVersion,
+    sensitivity: row.sensitivity as Sensitivity,
+    confidence: Number(row.confidence),
+    source_refs: row.sourceRefs as string[],
+    created_by: row.createdBy,
+    created_at: row.createdAt.toISOString(),
+    expires_at: row.expiresAt?.toISOString() ?? null,
+  }));
 }

@@ -15,6 +15,7 @@ export default defineConfig({
     globalSetup: ['./tests/global-setup.ts'],
     // Determinism over speed (§17.4.1): a flaky test is a bug, not a retry candidate.
     retry: 0,
+    sequence: { concurrent: false, shuffle: false },
     testTimeout: 30_000,
     hookTimeout: 30_000,
     pool: 'forks',

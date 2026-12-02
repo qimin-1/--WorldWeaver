@@ -15,3 +15,12 @@ export {
   type ProposeApprovalInput,
   type ProposeApprovalResult,
 } from './approval.js';
+
+export {
+  summarizeContext,
+  recordPolicyDecision,
+  listPolicyDecisions,
+  type PolicyDecisionInput,
+  type PolicyDecisionView,
+  type DecisionFilter,
+} from './decisions.js';

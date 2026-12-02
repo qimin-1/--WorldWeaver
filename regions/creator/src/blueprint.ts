@@ -14,6 +14,11 @@
 import { and, eq, ne } from 'drizzle-orm';
 
 import { ProtocolError, newId } from '@world-harness/protocol';
+import {
+  assertDocument,
+  validateDocument,
+  type RegionBlueprintDocument,
+} from '@world-harness/schemas';
 import { tables, type Db, type Tx } from '@world-harness/events';
 
 import { validateUiSpec, type UiSpec } from './ui-spec.js';
@@ -65,12 +70,137 @@ export interface BlueprintInput {
     /** Where the region's data goes when it is retired. */
     readonly dataHandling: string;
   };
+  /**
+   * §37.2 governance sections. Optional at the call site because the creator can derive them
+   * from the convenient fields above; the *document* always carries all seven, and validation
+   * refuses a blueprint whose test plan does not name contract, fault, security and recovery
+   * tests.
+   */
+  readonly runtimeRequirements?: RegionBlueprintDocument['runtime_requirements'];
+  readonly dataPolicy?: RegionBlueprintDocument['data_policy'];
+  readonly securityPolicy?: RegionBlueprintDocument['security_policy'];
+  readonly testPlan?: RegionBlueprintDocument['test_plan'];
+  readonly approvalPolicy?: RegionBlueprintDocument['approval_policy'];
   readonly risks: readonly string[];
   readonly createdBy: string;
   readonly sourceProposalId?: string;
 }
 
 const SLUG = /^[a-z][a-z0-9-]{2,47}$/;
+
+/**
+ * Build the test plan, accepting an explicit one or deriving it from `tests`.
+ *
+ * Derivation is by prefix (`contract:`, `fault:`, `security:`, `recovery:`) so an existing caller
+ * gets a useful error naming the missing category rather than a silent "tests passed".
+ */
+function testPlanFor(input: BlueprintInput): RegionBlueprintDocument['test_plan'] {
+  if (input.testPlan !== undefined) return input.testPlan;
+  return {
+    contract: input.tests.filter((test) => test.startsWith('contract:')),
+    fault: input.tests.filter((test) => test.startsWith('fault:')),
+    security: input.tests.filter((test) => test.startsWith('security:')),
+    recovery: input.tests.filter((test) => test.startsWith('recovery:')),
+  };
+}
+
+function governanceFor(
+  input: BlueprintInput,
+): Pick<
+  RegionBlueprintDocument,
+  | 'runtime_requirements'
+  | 'data_policy'
+  | 'memory_policy'
+  | 'security_policy'
+  | 'test_plan'
+  | 'lifecycle_policy'
+  | 'approval_policy'
+> {
+  return {
+    runtime_requirements: input.runtimeRequirements ?? {
+      required: {
+        os: 'linux',
+        arch: 'x86_64',
+        gpu: false,
+        memory_mb: 512,
+        disk_mb: 1024,
+        network: 'deny',
+        devices: [],
+      },
+      optional: {},
+      node_ids: [...input.nodes],
+    },
+    data_policy: input.dataPolicy ?? {
+      inputs: [...input.dataInputs],
+      outputs: [],
+      persistence_paths: [],
+      retention_days: 30,
+      sensitivity: 'internal',
+    },
+    memory_policy: {
+      scopes: [...input.memoryScopes],
+      retention: 'per scope',
+      approval_required: true,
+      cross_region_sharing: false,
+    },
+    security_policy: input.securityPolicy ?? {
+      default_network: 'deny',
+      secrets: 'none',
+      isolation: 'process',
+      allowed_secret_scopes: [],
+    },
+    test_plan: testPlanFor(input),
+    lifecycle_policy: {
+      rollout_steps: [...input.rolloutPlan.steps],
+      exit_steps: [...input.exitPlan.steps],
+      data_handling: input.exitPlan.dataHandling,
+    },
+    approval_policy: input.approvalPolicy ?? {
+      activation: 'human_required',
+      retirement: 'human_required',
+    },
+  };
+}
+
+/**
+ * The canonical §37.2 document. This is what is validated and what a reviewer can diff; the
+ * creator's convenient input fields are an authoring surface, not the public contract.
+ */
+export function blueprintDocument(
+  input: BlueprintInput,
+  blueprintId = newId(),
+  version = 1,
+): RegionBlueprintDocument {
+  return {
+    blueprint_id: blueprintId,
+    tenant_id: input.tenantId,
+    version,
+    kind: input.regionKind,
+    objective: input.purpose,
+    ...governanceFor(input),
+    roles: input.roles.map((name) => ({
+      name,
+      purpose: 'Declared by the blueprint; the AgentDefinition carries the detailed remit.',
+    })),
+    capabilities: [...input.capabilities],
+    capacity: {
+      max_workers: input.capacity.workers,
+      max_observers: input.capacity.observers,
+      max_running_tasks: input.capacity.workers > 0 ? 1 : 0,
+      max_queued_tasks: 50,
+      per_agent_tasks: 1,
+      admission_timeout_seconds: 30,
+      session_ttl_seconds: 900,
+    },
+    ui_proposal: {
+      title: input.uiSpec.title,
+      components: input.uiSpec.nodes.map((node) => ({ ...node })),
+    },
+    provider_candidates: input.providerCandidates.map((provider) => ({ ...provider })),
+    created_by: input.createdBy,
+    status: 'proposed',
+  };
+}
 
 /**
  * Validate a blueprint completely enough that the rest of the pipeline can rely on it.
@@ -127,6 +257,19 @@ export function validateBlueprint(input: BlueprintInput): readonly string[] {
 
   problems.push(...validateUiSpec(input.uiSpec));
 
+  const plan = testPlanFor(input);
+  for (const category of ['contract', 'fault', 'security', 'recovery'] as const) {
+    if (plan[category].length === 0) {
+      problems.push(
+        `test_plan.${category} must name at least one ${category} test (§37.2: "测试通过" is not a plan)`,
+      );
+    }
+  }
+
+  const document = blueprintDocument(input, 'preview');
+  const schema = validateDocument('RegionBlueprint', document);
+  problems.push(...schema.problems.map((problem) => `blueprint schema ${problem}`));
+
   return problems;
 }
 
@@ -147,6 +290,16 @@ export interface BlueprintView {
   readonly ui_spec: UiSpec;
   readonly tests: readonly string[];
   readonly exit_plan: { steps: readonly string[]; dataHandling: string };
+  /** §37.2 canonical aliases and governance sections. */
+  readonly objective: string;
+  readonly kind: string;
+  readonly runtime_requirements: RegionBlueprintDocument['runtime_requirements'];
+  readonly data_policy: RegionBlueprintDocument['data_policy'];
+  readonly memory_policy: RegionBlueprintDocument['memory_policy'];
+  readonly security_policy: RegionBlueprintDocument['security_policy'];
+  readonly test_plan: RegionBlueprintDocument['test_plan'];
+  readonly lifecycle_policy: RegionBlueprintDocument['lifecycle_policy'];
+  readonly approval_policy: RegionBlueprintDocument['approval_policy'];
   readonly created_at: string;
 }
 
@@ -156,10 +309,14 @@ export async function createBlueprint(tx: Tx, input: BlueprintInput): Promise<Bl
     throw new ProtocolError('VALIDATION_FAILED', 'blueprint rejected', { details: { problems } });
   }
 
+  const id = newId();
+  const governance = governanceFor(input);
+  assertDocument('RegionBlueprint', blueprintDocument(input, id));
+
   const [row] = await tx
     .insert(tables.regionBlueprints)
     .values({
-      id: newId(),
+      id,
       tenantId: input.tenantId,
       slug: input.slug,
       title: input.title,
@@ -170,6 +327,13 @@ export async function createBlueprint(tx: Tx, input: BlueprintInput): Promise<Bl
       capabilities: [...input.capabilities],
       roles: [...input.roles],
       memoryScopes: [...input.memoryScopes],
+      runtimeRequirements: governance.runtime_requirements,
+      dataPolicy: governance.data_policy,
+      memoryPolicy: governance.memory_policy,
+      securityPolicy: governance.security_policy,
+      testPlan: governance.test_plan,
+      lifecyclePolicy: governance.lifecycle_policy,
+      approvalPolicy: governance.approval_policy,
       capacity: input.capacity,
       nodes: [...input.nodes],
       budget: input.budget,
@@ -317,6 +481,12 @@ export async function transitionBlueprint(
 }
 
 export function toView(row: typeof tables.regionBlueprints.$inferSelect): BlueprintView {
+  const emptyPlan: RegionBlueprintDocument['test_plan'] = {
+    contract: [],
+    fault: [],
+    security: [],
+    recovery: [],
+  };
   return {
     blueprint_id: row.id,
     slug: row.slug,
@@ -334,6 +504,16 @@ export function toView(row: typeof tables.regionBlueprints.$inferSelect): Bluepr
     ui_spec: row.uiSpec as UiSpec,
     tests: Array.isArray(row.tests) ? (row.tests as string[]) : [],
     exit_plan: row.exitPlan as { steps: readonly string[]; dataHandling: string },
+    objective: row.purpose,
+    kind: row.regionKind,
+    runtime_requirements:
+      row.runtimeRequirements as RegionBlueprintDocument['runtime_requirements'],
+    data_policy: row.dataPolicy as RegionBlueprintDocument['data_policy'],
+    memory_policy: row.memoryPolicy as RegionBlueprintDocument['memory_policy'],
+    security_policy: row.securityPolicy as RegionBlueprintDocument['security_policy'],
+    test_plan: (row.testPlan ?? emptyPlan) as RegionBlueprintDocument['test_plan'],
+    lifecycle_policy: row.lifecyclePolicy as RegionBlueprintDocument['lifecycle_policy'],
+    approval_policy: row.approvalPolicy as RegionBlueprintDocument['approval_policy'],
     created_at: row.createdAt.toISOString(),
   };
 }

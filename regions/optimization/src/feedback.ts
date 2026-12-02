@@ -15,8 +15,8 @@
 
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
-import { ProtocolError, newId } from '@world-harness/protocol';
-import { tables, type Db, type Tx } from '@world-harness/events';
+import { FEEDBACK_EVENTS, ProtocolError, newId } from '@world-harness/protocol';
+import { EventStore, tables, type Db, type Tx } from '@world-harness/events';
 
 export const FEEDBACK_KINDS = [
   'incorrect',
@@ -93,6 +93,30 @@ export async function recordFeedback(tx: Tx, input: FeedbackInput): Promise<Feed
     .returning();
 
   if (row === undefined) throw new Error('feedback insert returned no row');
+
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: row.createdAt.toISOString(),
+      received_at: new Date().toISOString(),
+      source: { kind: 'user', id: input.createdBy },
+      subject: { kind: 'feedback', id: row.id },
+      task_id: input.taskId,
+      sensitivity: 'private',
+      event_type: FEEDBACK_EVENTS.recorded,
+      data: {
+        feedback_id: row.id,
+        task_id: input.taskId,
+        attempt_id: input.attemptId ?? null,
+        kind: input.kind,
+        // The note itself is user-authored and stays in the row behind its own permission.
+        note_length: input.note.trim().length,
+      },
+    },
+    newId(),
+  );
+
   return toView(row);
 }
 

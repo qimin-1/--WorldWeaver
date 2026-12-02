@@ -20,10 +20,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 
 import { newId, ProtocolError, type Sensitivity } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
+import { type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 /** A blob store. Implementations must be idempotent for the same key. */
@@ -276,4 +276,65 @@ export function revokeDownloadGrantsForArtifact(tenantId: string, artifactId: st
 /** Test hook: forget every outstanding grant. */
 export function resetDownloadGrants(): void {
   grants.clear();
+}
+
+export interface ArtifactView {
+  readonly artifact_id: string;
+  readonly media_type: string;
+  readonly size_bytes: number;
+  readonly content_hash: string;
+  readonly storage_provider: string;
+  readonly sensitivity: Sensitivity;
+  readonly retention_policy: string;
+  readonly source_task_id: string | null;
+  readonly created_by: string;
+  readonly created_at: string;
+  readonly expires_at: string | null;
+}
+
+function toView(row: typeof tables.artifacts.$inferSelect): ArtifactView {
+  return {
+    artifact_id: row.id,
+    media_type: row.mediaType,
+    size_bytes: Number(row.sizeBytes),
+    content_hash: row.contentHash,
+    storage_provider: row.storageProvider,
+    sensitivity: row.sensitivity as Sensitivity,
+    retention_policy: row.retentionPolicy,
+    source_task_id: row.sourceTaskId,
+    created_by: row.createdBy,
+    created_at: row.createdAt.toISOString(),
+    expires_at: row.expiresAt?.toISOString() ?? null,
+  };
+}
+
+export async function listArtifacts(
+  db: Db | Tx,
+  tenantId: string,
+  options: { readonly taskId?: string; readonly limit?: number } = {},
+): Promise<readonly ArtifactView[]> {
+  const conditions = [eq(tables.artifacts.tenantId, tenantId)];
+  if (options.taskId !== undefined)
+    conditions.push(eq(tables.artifacts.sourceTaskId, options.taskId));
+
+  const rows = await db
+    .select()
+    .from(tables.artifacts)
+    .where(and(...conditions))
+    .orderBy(desc(tables.artifacts.createdAt))
+    .limit(Math.min(options.limit ?? 100, 500));
+  return rows.map(toView);
+}
+
+export async function getArtifact(
+  db: Db | Tx,
+  tenantId: string,
+  artifactId: string,
+): Promise<ArtifactView | null> {
+  const rows = await db
+    .select()
+    .from(tables.artifacts)
+    .where(and(eq(tables.artifacts.tenantId, tenantId), eq(tables.artifacts.id, artifactId)))
+    .limit(1);
+  return rows[0] === undefined ? null : toView(rows[0]);
 }

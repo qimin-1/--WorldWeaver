@@ -423,7 +423,7 @@ export async function main(): Promise<void> {
   };
 
   const fetchFn = async (heartbeat: HeartbeatPayload): Promise<readonly CommandEnvelope[]> => {
-    const response = await fetch(`${config.centreUrl}/nodes/heartbeat`, {
+    const response = await fetch(`${config.centreUrl}/api/v1/nodes/heartbeat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(heartbeat),
@@ -436,10 +436,12 @@ export async function main(): Promise<void> {
   };
 
   const sendOutcome = async (outcome: CommandOutcome): Promise<void> => {
-    await fetch(`${config.centreUrl}/nodes/command-result`, {
+    await fetch(`${config.centreUrl}/api/v1/nodes/command-result`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(outcome),
+      // The result is authenticated as the node; an unauthenticated result could claim a restart
+      // succeeded (§21.2, §29.4).
+      body: JSON.stringify({ ...outcome, nodeId: config.nodeId, credential: config.credential }),
     });
   };
 

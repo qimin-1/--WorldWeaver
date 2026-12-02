@@ -14,6 +14,7 @@ export {
   recallConditions,
   deleteMemory,
   expiringMemories,
+  listMemories,
   type MemoryScope,
   type MemoryKind,
   type ProposeMemoryInput,
@@ -21,6 +22,7 @@ export {
   type ReadGrant,
   type RetrievalQuery,
   type RetrievedMemory,
+  type MemoryListView,
 } from './memory.js';
 
 export {

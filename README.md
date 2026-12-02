@@ -24,8 +24,10 @@ pnpm install
 cp .env.example .env          # then fill in the database password
 pnpm check                    # typecheck + lint + format + tests
 
-# apply the immutable init migration (refuses a non-empty schema by failing on CREATE)
-psql "$WH_DB_URL" -v ON_ERROR_STOP=1 -f packages/events/migrations/0000_init_core.sql
+# apply every migration in order (the init migration plus any incremental ones)
+for migration in packages/events/migrations/*.sql; do
+  psql "$WH_DB_URL" -v ON_ERROR_STOP=1 -f "$migration"
+done
 ```
 
 `pnpm check` is the single aggregate gate. A change is not "verified" until it passes.
@@ -74,17 +76,17 @@ it. No module imports another module's internals.
 
 ## Migrations
 
-There is one immutable init migration, `packages/events/migrations/0000_init_core.sql`,
-generated from `packages/events/src/schema.ts`:
+There is an immutable init migration, `packages/events/migrations/0000_init_core.sql`, plus
+numbered incremental migrations generated from `packages/events/src/schema.ts`:
 
 ```bash
 cd packages/events && npx drizzle-kit generate --name=describe_the_change
 ```
 
-Apply it to an empty database with `psql` (the README command above). The file is
-**immutable**: the schema has no incremental migrations yet, and re-running it against a
-populated database fails on the first `CREATE TABLE` rather than half-applying. When the
-schema changes, generate a new numbered migration — do not edit an applied one.
+Apply them **in filename order** to an empty database (the README command above). Applied
+migrations are immutable: re-running the init migration against a populated database fails on
+the first `CREATE TABLE` rather than half-applying. When the schema changes, generate a new
+numbered migration — never edit an applied one.
 
 ## Secrets
 

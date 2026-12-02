@@ -117,7 +117,7 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { username, password },
+      payload: { username, password, tenant: 'test-tenant' },
     });
     expect(response.statusCode).toBe(200);
     const cookie = response.cookies.find((item) => item.name === 'wh_session');
@@ -141,12 +141,16 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
     const wrong = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { username: 'owner', password: 'definitely-wrong-password' },
+      payload: { username: 'owner', password: 'definitely-wrong-password', tenant: 'test-tenant' },
     });
     const missing = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { username: 'nobody-at-all', password: 'definitely-wrong-password' },
+      payload: {
+        username: 'nobody-at-all',
+        password: 'definitely-wrong-password',
+        tenant: 'test-tenant',
+      },
     });
 
     expect(wrong.statusCode).toBe(401);
@@ -886,6 +890,12 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
         ],
       },
       tests: ['contract:demo.items.read.v1'],
+      testPlan: {
+        contract: ['contract:demo.items.read.v1'],
+        fault: ['fault:timeout:demo.items.read.v1'],
+        security: ['security:no-write'],
+        recovery: ['recovery:restart'],
+      },
       rolloutPlan: { steps: ['canary', 'activate'] },
       exitPlan: { steps: ['stop'], dataHandling: 'delete fixtures' },
       risks: [],

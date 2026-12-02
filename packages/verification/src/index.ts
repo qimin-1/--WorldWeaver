@@ -19,3 +19,11 @@ export {
   type VerificationRequest,
   type VerificationOutcome,
 } from './verification.js';
+
+export {
+  recordVerification,
+  getVerification,
+  listVerifications,
+  type RecordVerificationInput,
+  type VerificationView,
+} from './store.js';

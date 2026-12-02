@@ -30,6 +30,15 @@ export {
 
 export { withTransaction, type TransactionBody } from './transaction.js';
 
+export {
+  listArchiveEvents,
+  getArchiveEvent,
+  countArchiveEvents,
+  type ArchiveQuery,
+  type ArchiveEventView,
+  type ArchiveCounts,
+} from './archive.js';
+
 export { cleanTenant } from './test-cleanup.js';
 
 export * as tables from './schema.js';

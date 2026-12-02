@@ -8,6 +8,13 @@
       "when": 1796200355445,
       "tag": "0000_init_core",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796217147929,
+      "tag": "0001_colossal_goliath",
+      "breakpoints": true
     }
   ]
 }

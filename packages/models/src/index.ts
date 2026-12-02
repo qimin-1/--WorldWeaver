@@ -58,7 +58,10 @@ export {
   readBudget,
   assertBudget,
   summarizeSpend,
+  summarizeTenantSpend,
+  listModelRequests,
   type BudgetVerdict,
   type RecordUsageInput,
   type SpendSummary,
+  type ModelRequestView,
 } from './ledger.js';

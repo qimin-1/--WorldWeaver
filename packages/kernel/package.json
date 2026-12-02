@@ -18,6 +18,10 @@
     "@world-harness/events": "workspace:*",
     "@world-harness/protocol": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@world-harness/capabilities": "workspace:*",
+    "@world-harness/nodes": "workspace:*",
+    "@world-harness/policies": "workspace:*",
+    "@world-harness/regions": "workspace:*"
   }
 }

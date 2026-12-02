@@ -6,9 +6,20 @@
   },
   "include": ["src/**/*.ts"],
   "references": [
-    { "path": "../../packages/protocol" },
-    { "path": "../../packages/events" },
-    { "path": "../../packages/tasks" },
-    { "path": "../../packages/capabilities" }
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/events"
+    },
+    {
+      "path": "../../packages/tasks"
+    },
+    {
+      "path": "../../packages/capabilities"
+    },
+    {
+      "path": "../../packages/schemas"
+    }
   ]
 }

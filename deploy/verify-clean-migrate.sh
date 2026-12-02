@@ -12,13 +12,27 @@
 #     never a password value.
 #
 # Usage: bash /srv/world-harness/deploy/verify-clean-migrate.sh
+#        DB_NAME=world_harness_clean_check bash ...   # safe: does not touch production
 set -euo pipefail
 
 PGPASSFILE_PATH=/root/.world-harness/pgpass
-MIGRATION=/srv/world-harness/migrations/0000_init_core.sql
+MIGRATIONS_DIR=${MIGRATIONS_DIR:-/srv/world-harness/migrations}
+DB_NAME=${DB_NAME:-world_harness}
+INIT_MIGRATION="$MIGRATIONS_DIR/0000_init_core.sql"
+
+# The name is interpolated into DDL, so it must be a plain identifier.
+if [[ ! "$DB_NAME" =~ ^[a-zA-Z0-9_]+$ ]]; then
+  echo "FATAL: DB_NAME must match [a-zA-Z0-9_]+" >&2
+  exit 1
+fi
 
 if [[ ! -r "$PGPASSFILE_PATH" ]]; then
   echo "FATAL: missing $PGPASSFILE_PATH" >&2
+  exit 1
+fi
+
+if [[ ! -d "$MIGRATIONS_DIR" ]]; then
+  echo "FATAL: missing migration directory $MIGRATIONS_DIR" >&2
   exit 1
 fi
 
@@ -34,38 +48,40 @@ owner_psql() {
   psql -h 127.0.0.1 -U wh_owner -v ON_ERROR_STOP=1 -q "$@"
 }
 
-echo "--- dropping and recreating world_harness (empty-db proof) ---"
-su_postgres "-d postgres -c 'DROP DATABASE IF EXISTS world_harness;'"
-su_postgres "-d postgres -c 'CREATE DATABASE world_harness OWNER wh_owner;'"
+echo "--- dropping and recreating $DB_NAME (empty-db proof) ---"
+su_postgres "-d postgres -c 'DROP DATABASE IF EXISTS $DB_NAME;'"
+su_postgres "-d postgres -c 'CREATE DATABASE $DB_NAME OWNER wh_owner;'"
 
-echo "--- applying migration as wh_owner (not superuser) ---"
-notices=$(owner_psql -d world_harness -f "$MIGRATION" 2>&1 | grep -i 'notice' || true)
-if [[ -n "$notices" ]]; then
-  echo "NOTICES:"; echo "$notices"
-else
-  echo "no notices"
-fi
+echo "--- applying migrations as wh_owner (not superuser) ---"
+for migration in "$MIGRATIONS_DIR"/*.sql; do
+  [[ -r "$migration" ]] || continue
+  echo "  applying $(basename "$migration")"
+  notices=$(owner_psql -d "$DB_NAME" -f "$migration" 2>&1 | grep -i 'notice' || true)
+  if [[ -n "$notices" ]]; then
+    echo "NOTICES:"; echo "$notices"
+  fi
+done
 
 echo "--- object counts ---"
-owner_psql -d world_harness -tAc \
+owner_psql -d "$DB_NAME" -tAc \
   "select 'tables=' || count(*) from information_schema.tables where table_schema='public' and table_type='BASE TABLE'"
-owner_psql -d world_harness -tAc \
+owner_psql -d "$DB_NAME" -tAc \
   "select 'unique_indexes=' || count(*) from pg_indexes where schemaname='public' and indexdef like '%UNIQUE%'"
-owner_psql -d world_harness -tAc \
+owner_psql -d "$DB_NAME" -tAc \
   "select 'check_constraints=' || count(*) from pg_constraint where contype='c' and connamespace='public'::regnamespace"
-owner_psql -d world_harness -tAc \
+owner_psql -d "$DB_NAME" -tAc \
   "select 'consumer_offsets_pk=' || coalesce(string_agg(conname, ','), 'MISSING') from pg_constraint where contype='p' and conname = 'consumer_offsets_pk'"
 
 echo "--- re-run must be refused (migrations are not blindly re-appliable) ---"
-if owner_psql -d world_harness -f "$MIGRATION" >/dev/null 2>&1; then
+if owner_psql -d "$DB_NAME" -f "$INIT_MIGRATION" >/dev/null 2>&1; then
   echo "WARN: re-running the init migration silently succeeded"
 else
   echo "re-run correctly refused"
 fi
 
 echo "--- role separation check (§40.7) ---"
-owner_psql -d world_harness -tAc \
+owner_psql -d "$DB_NAME" -tAc \
   "select 'owner_superuser=' || rolsuper || ' createdb=' || rolcreatedb from pg_roles where rolname='wh_owner'"
-su_postgres "-d world_harness -tAc \"select 'readonly_can_select=' || has_table_privilege('wh_readonly','events','SELECT') || ' readonly_can_insert=' || has_table_privilege('wh_readonly','events','INSERT')\""
+su_postgres "-d $DB_NAME -tAc \"select 'readonly_can_select=' || has_table_privilege('wh_readonly','events','SELECT') || ' readonly_can_insert=' || has_table_privilege('wh_readonly','events','INSERT')\""
 
 echo "=== CLEAN MIGRATE: PASS ==="

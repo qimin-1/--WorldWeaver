@@ -70,8 +70,11 @@ jobs:
 
       - name: Migrate a clean database
         run: |
-          PGPASSWORD=ci-not-a-real-secret psql -h 127.0.0.1 -U wh_owner -d world_harness_test \
-            -v ON_ERROR_STOP=1 -f packages/events/migrations/0000_init_core.sql
+          for migration in packages/events/migrations/*.sql; do
+            echo "applying $migration"
+            PGPASSWORD=ci-not-a-real-secret psql -h 127.0.0.1 -U wh_owner -d world_harness_test \
+              -v ON_ERROR_STOP=1 -f "$migration"
+          done
 
       - name: Tests
         run: pnpm test

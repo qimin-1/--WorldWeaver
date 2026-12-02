@@ -41,3 +41,13 @@ export {
   type RollupInput,
   type RollupResult,
 } from './rollup.js';
+
+export {
+  admitTask,
+  startTask,
+  recordTaskProgress,
+  completeTask,
+  scheduleRetry,
+  type AdmissionDecision,
+  type CompletionStatus,
+} from './execution.js';

@@ -17,8 +17,8 @@
 
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 
-import { newId, ProtocolError } from '@world-harness/protocol';
-import type { Tx } from '@world-harness/events';
+import { newId, KNOWLEDGE_EVENTS, ProtocolError } from '@world-harness/protocol';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 export type KnowledgeStatus =
@@ -89,6 +89,42 @@ export function validateKnowledge(input: DraftKnowledgeInput): void {
   }
 }
 
+/**
+ * Knowledge lifecycle events (§38.5). Only identifiers, status and a reason are recorded; the
+ * body is evidence in the row, and copying it into the event log would widen its audience.
+ */
+async function appendKnowledgeEvent(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly eventType: string;
+    readonly knowledgeId: string;
+    readonly slug: string;
+    readonly version: number;
+    readonly data?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: new Date().toISOString(),
+      received_at: new Date().toISOString(),
+      source: { kind: 'system', id: 'knowledge-library' },
+      subject: { kind: 'knowledge', id: input.knowledgeId },
+      sensitivity: 'internal',
+      event_type: input.eventType,
+      data: {
+        knowledge_id: input.knowledgeId,
+        slug: input.slug,
+        version: input.version,
+        ...(input.data ?? {}),
+      },
+    },
+    newId(),
+  );
+}
+
 /** Create a draft. Drafts are not retrievable as knowledge until published. */
 export async function draftKnowledge(tx: Tx, input: DraftKnowledgeInput): Promise<KnowledgeRecord> {
   validateKnowledge(input);
@@ -126,6 +162,15 @@ export async function draftKnowledge(tx: Tx, input: DraftKnowledgeInput): Promis
         ? null
         : new Date(input.reviewDueAt),
     staleReason: null,
+  });
+
+  await appendKnowledgeEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: KNOWLEDGE_EVENTS.drafted,
+    knowledgeId: id,
+    slug: input.slug,
+    version: 1,
+    data: { sources: input.sourceRefs.length, regions: input.regions ?? [] },
   });
 
   return { id, slug: input.slug, status: 'draft', version: 1 };
@@ -187,6 +232,14 @@ export async function publishKnowledge(
       ),
     );
 
+  await appendKnowledgeEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: KNOWLEDGE_EVENTS.published,
+    knowledgeId: item.id,
+    slug: item.slug,
+    version: item.version,
+  });
+
   return { id: item.id, slug: item.slug, status: 'published', version: item.version };
 }
 
@@ -213,9 +266,25 @@ export async function markNeedsReview(
     .where(
       and(eq(tables.knowledgeItems.tenantId, tenantId), eq(tables.knowledgeItems.id, knowledgeId)),
     )
-    .returning({ id: tables.knowledgeItems.id });
+    .returning({
+      id: tables.knowledgeItems.id,
+      slug: tables.knowledgeItems.slug,
+      version: tables.knowledgeItems.currentVersion,
+    });
 
-  return rows.length > 0;
+  const item = rows[0];
+  if (item === undefined) return false;
+
+  await appendKnowledgeEvent(tx, {
+    tenantId,
+    eventType: KNOWLEDGE_EVENTS.needsReview,
+    knowledgeId: item.id,
+    slug: item.slug,
+    version: item.version,
+    data: { reason },
+  });
+
+  return true;
 }
 
 /** Withdraw an item from circulation without deleting its text. */
@@ -231,9 +300,66 @@ export async function withdrawKnowledge(
     .where(
       and(eq(tables.knowledgeItems.tenantId, tenantId), eq(tables.knowledgeItems.id, knowledgeId)),
     )
-    .returning({ id: tables.knowledgeItems.id });
+    .returning({
+      id: tables.knowledgeItems.id,
+      slug: tables.knowledgeItems.slug,
+      version: tables.knowledgeItems.currentVersion,
+    });
 
-  return rows.length > 0;
+  const item = rows[0];
+  if (item === undefined) return false;
+
+  await appendKnowledgeEvent(tx, {
+    tenantId,
+    eventType: KNOWLEDGE_EVENTS.withdrawn,
+    knowledgeId: item.id,
+    slug: item.slug,
+    version: item.version,
+    data: { reason },
+  });
+
+  return true;
+}
+
+/**
+ * Expire an item whose applicability has ended (§17.3). Expiry keeps the text for audit but
+ * removes it from search results, unlike withdrawal which is an operator decision.
+ */
+export async function expireKnowledge(
+  tx: Tx,
+  tenantId: string,
+  knowledgeId: string,
+  reason: string,
+): Promise<boolean> {
+  if (reason.trim().length === 0) {
+    throw new ProtocolError('VALIDATION_FAILED', 'an expiry needs a reason');
+  }
+
+  const rows = await tx
+    .update(tables.knowledgeItems)
+    .set({ status: 'expired', staleReason: reason, updatedAt: new Date() })
+    .where(
+      and(eq(tables.knowledgeItems.tenantId, tenantId), eq(tables.knowledgeItems.id, knowledgeId)),
+    )
+    .returning({
+      id: tables.knowledgeItems.id,
+      slug: tables.knowledgeItems.slug,
+      version: tables.knowledgeItems.currentVersion,
+    });
+
+  const item = rows[0];
+  if (item === undefined) return false;
+
+  await appendKnowledgeEvent(tx, {
+    tenantId,
+    eventType: KNOWLEDGE_EVENTS.expired,
+    knowledgeId: item.id,
+    slug: item.slug,
+    version: item.version,
+    data: { reason },
+  });
+
+  return true;
 }
 
 /** Items due for review, so the weekly check can surface them (§47.2). */
@@ -307,4 +433,66 @@ export async function searchKnowledge(
     title: row.title,
     status: row.status as KnowledgeStatus,
   }));
+}
+
+export interface KnowledgeView {
+  readonly knowledge_id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly body: string;
+  readonly status: KnowledgeStatus;
+  readonly version: number;
+  readonly source_refs: readonly string[];
+  readonly review_due_at: string | null;
+  readonly stale_reason: string | null;
+  readonly updated_at: string;
+}
+
+function toView(row: typeof tables.knowledgeItems.$inferSelect): KnowledgeView {
+  return {
+    knowledge_id: row.id,
+    slug: row.slug,
+    title: row.title,
+    body: row.body,
+    status: row.status as KnowledgeStatus,
+    version: row.currentVersion,
+    source_refs: row.sourceRefs as string[],
+    review_due_at: row.reviewDueAt?.toISOString() ?? null,
+    stale_reason: row.staleReason,
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/** List items regardless of status, for the knowledge-management panel. */
+export async function listKnowledge(
+  db: Db | Tx,
+  tenantId: string,
+  options: { readonly status?: KnowledgeStatus; readonly limit?: number } = {},
+): Promise<readonly KnowledgeView[]> {
+  const conditions = [eq(tables.knowledgeItems.tenantId, tenantId)];
+  if (options.status !== undefined)
+    conditions.push(eq(tables.knowledgeItems.status, options.status));
+
+  const rows = await db
+    .select()
+    .from(tables.knowledgeItems)
+    .where(and(...conditions))
+    .orderBy(desc(tables.knowledgeItems.updatedAt))
+    .limit(Math.min(options.limit ?? 100, 500));
+  return rows.map(toView);
+}
+
+export async function getKnowledge(
+  db: Db | Tx,
+  tenantId: string,
+  knowledgeId: string,
+): Promise<KnowledgeView | null> {
+  const rows = await db
+    .select()
+    .from(tables.knowledgeItems)
+    .where(
+      and(eq(tables.knowledgeItems.tenantId, tenantId), eq(tables.knowledgeItems.id, knowledgeId)),
+    )
+    .limit(1);
+  return rows[0] === undefined ? null : toView(rows[0]);
 }

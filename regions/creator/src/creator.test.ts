@@ -72,6 +72,12 @@ function blueprintInput(overrides: Partial<BlueprintInput> = {}): BlueprintInput
     events: ['region.created'],
     uiSpec,
     tests: ['contract:demo.items.read.v1'],
+    testPlan: {
+      contract: ['contract:demo.items.read.v1'],
+      fault: ['fault:timeout:demo.items.read.v1'],
+      security: ['security:no-write'],
+      recovery: ['recovery:restart'],
+    },
     rolloutPlan: { steps: ['canary', 'activate'] },
     exitPlan: { steps: ['stop tasks', 'export fixtures'], dataHandling: 'delete fixtures' },
     risks: ['synthetic data may be mistaken for real news'],

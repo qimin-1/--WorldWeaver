@@ -31,27 +31,32 @@ const HEX: readonly string[] = Array.from({ length: 256 }, (_, i) =>
  * They are separate because the two clocks serve different purposes and must not contaminate
  * each other:
  *
- *  - `defaultMs` tracks the process wall clock. Equal milliseconds bump rand_a, and a backwards
- *    wall clock throws — a silent time regression would otherwise reorder audit ids.
+ *  - `defaultMs` tracks the process wall clock. Equal milliseconds advance the 74-bit monotonic
+ *    counter, and a backwards wall clock throws — a silent time regression would otherwise reorder
+ *    audit ids.
  *  - `injectedMs` tracks explicit timestamps supplied by callers (tests, replays). Equal stamps
- *    bump rand_a for deterministic ordering, but a NULL or earlier stamp never throws and never
- *    touches the default mark: a test generating an id "five minutes ago" must not make the next
- *    production id look like a backwards clock.
+ *    advance its own counter, but a NULL or earlier stamp never throws and never touches the
+ *    default mark: a test generating an id "five minutes ago" must not make the next production id
+ *    look like a backwards clock.
  *
  * Both are process-wide mutable state, so tests need a way to reset them — see
  * {@link resetIdMonotonicState}.
  */
 let defaultMs = -1;
-let defaultRandA = 0;
+let defaultCounter = 0n;
 let injectedMs = -1;
-let injectedRandA = 0;
+let injectedCounter = 0n;
+
+const COUNTER_BITS = 74n; // 12 bits rand_a + 62 bits rand_b
+const COUNTER_MASK = (1n << COUNTER_BITS) - 1n;
+const RAND_B_MASK = (1n << 62n) - 1n;
 
 /** Test/replay hook: forget both monotonic high-water marks. @internal */
 export function resetIdMonotonicState(): void {
   defaultMs = -1;
-  defaultRandA = 0;
+  defaultCounter = 0n;
   injectedMs = -1;
-  injectedRandA = 0;
+  injectedCounter = 0n;
 }
 
 function randomBytes(n: number): Uint8Array {
@@ -83,24 +88,29 @@ export function newId(nowMs?: number): string {
     throw new RangeError(`newId: invalid timestamp ${String(ms)}`);
   }
 
-  const rand = randomBytes(10); // 80 bits of randomness, we need 12 + 62 = 74
-  let randA = ((rand[0]! << 8) | rand[1]!) & 0x0fff;
+  const rand = randomBytes(10); // 80 bits of randomness; the id uses 74 of them
+  const randomA = BigInt(((rand[0]! << 8) | rand[1]!) & 0x0fff);
+  let randomB = 0n;
+  for (let index = 2; index <= 9; index += 1) {
+    randomB = (randomB << 8n) | BigInt(rand[index]!);
+  }
+  randomB &= RAND_B_MASK;
 
-  // Monotonic bump per clock. Equal timestamps bump rand_a so ids minted inside one millisecond
-  // still order deterministically; only the default clock refuses a backwards jump.
+  // Monotonic counter across rand_a (12 bits) + rand_b (62 bits). Equal timestamps increment the
+  // whole 74-bit value, so ids stay strictly ordered inside one millisecond far beyond the 4096
+  // ids a 12-bit rand_a alone can order. Only the default clock refuses a backwards jump.
   const previousMs = injected ? injectedMs : defaultMs;
-  const previousRandA = injected ? injectedRandA : defaultRandA;
-
-  if (ms === previousMs) {
-    randA = (previousRandA + 1) & 0x0fff;
-    if (randA === 0) {
-      // rand_a wrapped; extremely unlikely, fall through with the random value
-      randA = ((rand[0]! << 8) | rand[1]!) & 0x0fff;
+  const hasPrevious = previousMs >= 0;
+  let counter: bigint;
+  if (hasPrevious && ms === previousMs) {
+    counter = ((injected ? injectedCounter : defaultCounter) + 1n) & COUNTER_MASK;
+  } else {
+    if (!injected && ms < previousMs) {
+      throw new RangeError(
+        `newId: clock went backwards (${ms} < ${previousMs}); ids must be monotonic`,
+      );
     }
-  } else if (!injected && ms < previousMs) {
-    throw new RangeError(
-      `newId: clock went backwards (${ms} < ${previousMs}); ids must be monotonic`,
-    );
+    counter = (randomA << 62n) | randomB;
   }
 
   if (injected) {
@@ -108,12 +118,15 @@ export function newId(nowMs?: number): string {
     // affect the production clock's ordering guarantees.
     if (ms >= injectedMs) {
       injectedMs = ms;
-      injectedRandA = randA;
+      injectedCounter = counter;
     }
   } else {
     defaultMs = ms;
-    defaultRandA = randA;
+    defaultCounter = counter;
   }
+
+  const randA = Number((counter >> 62n) & 0x0fffn);
+  const randB = counter & RAND_B_MASK;
 
   // timestamp: 48-bit big endian
   const tsHi = Math.floor(ms / 0x10000) & 0xffffffff;
@@ -129,15 +142,15 @@ export function newId(nowMs?: number): string {
   // version 7
   b[6] = 0x70 | ((randA >>> 8) & 0x0f);
   b[7] = randA & 0xff;
-  // variant 0b10
-  b[8] = 0x80 | (rand[2]! & 0x3f);
-  b[9] = rand[3]!;
-  b[10] = rand[4]!;
-  b[11] = rand[5]!;
-  b[12] = rand[6]!;
-  b[13] = rand[7]!;
-  b[14] = rand[8]!;
-  b[15] = rand[9]!;
+  // variant 0b10, then the low 62 bits of the counter
+  b[8] = 0x80 | Number((randB >> 56n) & 0x3fn);
+  b[9] = Number((randB >> 48n) & 0xffn);
+  b[10] = Number((randB >> 40n) & 0xffn);
+  b[11] = Number((randB >> 32n) & 0xffn);
+  b[12] = Number((randB >> 24n) & 0xffn);
+  b[13] = Number((randB >> 16n) & 0xffn);
+  b[14] = Number((randB >> 8n) & 0xffn);
+  b[15] = Number(randB & 0xffn);
 
   return (
     HEX[b[0]!]! +

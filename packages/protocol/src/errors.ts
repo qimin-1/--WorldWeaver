@@ -21,6 +21,7 @@ export const ERROR_CODES = [
   'STALE_OBSERVATION',
   'VALIDATION_FAILED',
   'PROVIDER_UNHEALTHY',
+  'PROVIDER_TIMEOUT',
   'MODEL_RATE_LIMITED',
   // budget & approval
   'BUDGET_EXCEEDED',
@@ -84,6 +85,9 @@ export const RETRY_POLICY: Readonly<Record<ErrorCode, RetryPolicy>> = {
   STALE_OBSERVATION: { kind: 'no_retry' },
   VALIDATION_FAILED: { kind: 'no_retry' },
   PROVIDER_UNHEALTHY: { kind: 'retry', baseDelayMs: 2_000, maxAttempts: 3 },
+  // A timeout is not automatically retryable: for a write the side effect may have happened,
+  // so the caller reconciles first (§42 "视副作用").
+  PROVIDER_TIMEOUT: { kind: 'reconcile_first' },
   MODEL_RATE_LIMITED: { kind: 'retry', baseDelayMs: 1_000, maxAttempts: 5 },
   BUDGET_EXCEEDED: { kind: 'no_retry' },
   APPROVAL_REQUIRED: { kind: 'no_retry' },

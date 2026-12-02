@@ -10,9 +10,13 @@ export {
   recentObservations,
   recordCandidate,
   convertCandidate,
+  listObservations,
+  listCandidates,
   type ObservationInput,
   type IntakeResult,
   type TwinUpdateInput,
   type TwinState,
   type CandidateInput,
+  type ObservationView,
+  type CandidateView,
 } from './perception.js';

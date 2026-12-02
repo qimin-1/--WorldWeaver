@@ -17,3 +17,11 @@ export {
   type TaskView,
   type WorldView,
 } from './world-view.js';
+
+export {
+  readLayout,
+  saveLayout,
+  resetLayout,
+  layoutCount,
+  type SaveLayoutInput,
+} from './layout.js';

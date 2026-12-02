@@ -5,5 +5,15 @@
     "outDir": "./dist"
   },
   "include": ["src/**/*.ts"],
-  "references": [{ "path": "../../packages/protocol" }, { "path": "../../packages/events" }]
+  "references": [
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/events"
+    },
+    {
+      "path": "../../packages/net"
+    }
+  ]
 }

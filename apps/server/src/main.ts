@@ -15,7 +15,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
@@ -34,6 +34,8 @@ import {
 import {
   describeConfig,
   loadConfig,
+  jsonLineSink,
+  startWorkerLoop,
   type AppConfig,
   assertMayStartWork,
   readGlobalStop,
@@ -49,6 +51,7 @@ import {
   type Db,
 } from '@world-harness/events';
 import { buildWorldView, tasksInRegion } from '@world-harness/ui-projection';
+import { FilesystemBlobStore } from '@world-harness/artifacts';
 import { acknowledgeCancel, requestCancel, rollUpSubtasks } from '@world-harness/tasks';
 import {
   beginDrain,
@@ -151,6 +154,7 @@ import {
   revokeSession,
   type SessionIdentity,
 } from './auth.js';
+import { registerReadApi } from './read-api.js';
 
 export interface ServerDeps {
   readonly config: AppConfig;
@@ -182,6 +186,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       ? new InMemorySecretProvider()
       : new EncryptedFileSecretProvider({ directory: config.vault.dir, key: config.vault.key });
 
+  /**
+   * Artifact bytes live outside PostgreSQL (§18.1). The local provider is the supported
+   * implementation in this build; `WH_ARTIFACT_PROVIDER=s3` is validated at startup but no S3
+   * client is bundled, so the server still uses the local store and the deployment report records
+   * that as an external-unverified item rather than pretending otherwise.
+   */
+  const blobStore = new FilesystemBlobStore(config.artifacts.localDir);
+
   // -------------------------------------------------------------------------
   // Identity per request
   // -------------------------------------------------------------------------
@@ -212,25 +224,53 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // -------------------------------------------------------------------------
   // Auth
   // -------------------------------------------------------------------------
-  app.post<{ Body: { username?: string; password?: string } }>(
+  app.post<{ Body: { username?: string; password?: string; tenant?: string } }>(
     '/api/v1/auth/login',
     async (request, reply) => {
       const username = request.body?.username ?? '';
       const password = request.body?.password ?? '';
+      const tenantSlug = request.body?.tenant?.trim() ?? '';
 
-      const rows = await db
-        .select()
+      /**
+       * Usernames are unique per tenant, not globally (§18.3). A login without a tenant is
+       * unambiguous only while the username exists in exactly one tenant; otherwise the caller
+       * must name the tenant. Silently picking the first match would let one tenant's operator
+       * authenticate into another tenant that happens to reuse the same username.
+       */
+      const query = db
+        .select({
+          user: tables.users,
+          tenantSlug: tables.tenants.slug,
+        })
         .from(tables.users)
-        .where(eq(tables.users.username, username))
-        .limit(1);
+        .innerJoin(tables.tenants, eq(tables.users.tenantId, tables.tenants.id))
+        .where(
+          tenantSlug.length === 0
+            ? eq(tables.users.username, username)
+            : and(eq(tables.users.username, username), eq(tables.tenants.slug, tenantSlug)),
+        )
+        .limit(2);
 
-      const user = rows[0];
-      if (user === undefined) {
+      const rows = await query;
+      if (rows.length > 1 && tenantSlug.length === 0) {
+        return fail(
+          reply,
+          new ProtocolError(
+            'VALIDATION_FAILED',
+            'this username exists in more than one tenant; specify the tenant',
+            { details: { field: 'tenant' } },
+          ),
+        );
+      }
+
+      const row = rows[0];
+      if (row === undefined) {
         // Spend comparable time so a missing username is not detectable by timing (§23.3).
         await verifyPasswordAgainstDummy(password);
         return fail(reply, new ProtocolError('AUTHENTICATION_FAILED', 'invalid credentials'));
       }
 
+      const user = row.user;
       const ok = await verifyPassword(password, user.passwordHash);
       if (!ok) {
         return fail(reply, new ProtocolError('AUTHENTICATION_FAILED', 'invalid credentials'));
@@ -257,6 +297,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             display_name: user.displayName,
             role: user.role,
           },
+          tenant: { id: user.tenantId, slug: row.tenantSlug },
         });
     },
   );
@@ -1588,27 +1629,32 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.get('/api/v1/optimization/proposals', async (request, reply) => {
+  const optimizationListHandler = async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const identity = requireIdentity(await identityOf(request));
       return { proposals: await listOptimizationProposals(db, identity.tenantId) };
     } catch (err) {
       return fail(reply, err);
     }
-  });
+  };
+  app.get('/api/v1/optimization/proposals', optimizationListHandler);
+  app.get('/api/v1/optimizations/proposals', optimizationListHandler);
 
-  app.post<{
-    Body: {
-      area?: string;
-      title?: string;
-      rootCause?: string;
-      summary?: string;
-      sampleTaskIds?: string[];
-      proposedChange?: Record<string, unknown>;
-      regressionTest?: { name: string; description: string; sample_task_ids: string[] };
-      rollback?: { steps: string[]; verified_by: string };
-    };
-  }>('/api/v1/optimization/proposals', async (request, reply) => {
+  const optimizationProposeHandler = async (
+    request: FastifyRequest<{
+      Body: {
+        area?: string;
+        title?: string;
+        rootCause?: string;
+        summary?: string;
+        sampleTaskIds?: string[];
+        proposedChange?: Record<string, unknown>;
+        regressionTest?: { name: string; description: string; sample_task_ids: string[] };
+        rollback?: { steps: string[]; verified_by: string };
+      };
+    }>,
+    reply: FastifyReply,
+  ) => {
     try {
       const identity = requireIdentity(await identityOf(request));
       requireRole(identity, 'operator');
@@ -1658,91 +1704,101 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     } catch (err) {
       return fail(reply, err);
     }
-  });
+  };
+  app.post('/api/v1/optimization/proposals', optimizationProposeHandler);
+  app.post('/api/v1/optimizations/proposals', optimizationProposeHandler);
 
-  app.post<{ Params: { id: string } }>(
-    '/api/v1/optimization/proposals/:id/approve',
-    async (request, reply) => {
-      try {
-        const identity = requireIdentity(await identityOf(request));
-        requireRole(identity, 'operator');
-        const proposal = await db.transaction(async (tx) =>
-          approveOptimization(tx, {
-            tenantId: identity.tenantId,
-            proposalId: request.params.id,
-            approvedBy: identity.userId,
-            nowMs: Date.now(),
-          }),
-        );
-        return { proposal };
-      } catch (err) {
-        return fail(reply, err);
-      }
-    },
-  );
+  const optimizationApproveHandler = async (
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+  ) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const proposal = await db.transaction(async (tx) =>
+        approveOptimization(tx, {
+          tenantId: identity.tenantId,
+          proposalId: request.params.id,
+          approvedBy: identity.userId,
+          nowMs: Date.now(),
+        }),
+      );
+      return { proposal };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  };
+  app.post('/api/v1/optimization/proposals/:id/approve', optimizationApproveHandler);
+  app.post('/api/v1/optimizations/proposals/:id/approve', optimizationApproveHandler);
 
-  app.post<{ Params: { id: string }; Body: { percent?: number } }>(
-    '/api/v1/optimization/proposals/:id/canary',
-    async (request, reply) => {
-      try {
-        const identity = requireIdentity(await identityOf(request));
-        requireRole(identity, 'operator');
-        const percent = Number(request.body?.percent ?? 0);
-        const proposal = await db.transaction(async (tx) =>
-          setCanary(tx, {
-            tenantId: identity.tenantId,
-            proposalId: request.params.id,
-            percent,
-            nowMs: Date.now(),
-          }),
-        );
-        return { proposal };
-      } catch (err) {
-        return fail(reply, err);
-      }
-    },
-  );
+  const optimizationCanaryHandler = async (
+    request: FastifyRequest<{ Params: { id: string }; Body: { percent?: number } }>,
+    reply: FastifyReply,
+  ) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const percent = Number(request.body?.percent ?? 0);
+      const proposal = await db.transaction(async (tx) =>
+        setCanary(tx, {
+          tenantId: identity.tenantId,
+          proposalId: request.params.id,
+          percent,
+          nowMs: Date.now(),
+        }),
+      );
+      return { proposal };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  };
+  app.post('/api/v1/optimization/proposals/:id/canary', optimizationCanaryHandler);
+  app.post('/api/v1/optimizations/proposals/:id/canary', optimizationCanaryHandler);
 
-  app.post<{ Params: { id: string } }>(
-    '/api/v1/optimization/proposals/:id/apply',
-    async (request, reply) => {
-      try {
-        const identity = requireIdentity(await identityOf(request));
-        requireRole(identity, 'operator');
-        const proposal = await db.transaction(async (tx) =>
-          applyOptimization(tx, {
-            tenantId: identity.tenantId,
-            proposalId: request.params.id,
-            nowMs: Date.now(),
-          }),
-        );
-        return { proposal };
-      } catch (err) {
-        return fail(reply, err);
-      }
-    },
-  );
+  const optimizationApplyHandler = async (
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+  ) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const proposal = await db.transaction(async (tx) =>
+        applyOptimization(tx, {
+          tenantId: identity.tenantId,
+          proposalId: request.params.id,
+          nowMs: Date.now(),
+        }),
+      );
+      return { proposal };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  };
+  app.post('/api/v1/optimization/proposals/:id/apply', optimizationApplyHandler);
+  app.post('/api/v1/optimizations/proposals/:id/apply', optimizationApplyHandler);
 
-  app.post<{ Params: { id: string }; Body: { reason?: string } }>(
-    '/api/v1/optimization/proposals/:id/rollback',
-    async (request, reply) => {
-      try {
-        const identity = requireIdentity(await identityOf(request));
-        requireRole(identity, 'operator');
-        const proposal = await db.transaction(async (tx) =>
-          rollbackOptimization(tx, {
-            tenantId: identity.tenantId,
-            proposalId: request.params.id,
-            reason: request.body?.reason ?? 'rolled back by user',
-            nowMs: Date.now(),
-          }),
-        );
-        return { proposal };
-      } catch (err) {
-        return fail(reply, err);
-      }
-    },
-  );
+  const optimizationRollbackHandler = async (
+    request: FastifyRequest<{ Params: { id: string }; Body: { reason?: string } }>,
+    reply: FastifyReply,
+  ) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const proposal = await db.transaction(async (tx) =>
+        rollbackOptimization(tx, {
+          tenantId: identity.tenantId,
+          proposalId: request.params.id,
+          reason: request.body?.reason ?? 'rolled back by user',
+          nowMs: Date.now(),
+        }),
+      );
+      return { proposal };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  };
+  app.post('/api/v1/optimization/proposals/:id/rollback', optimizationRollbackHandler);
+  app.post('/api/v1/optimizations/proposals/:id/rollback', optimizationRollbackHandler);
 
   app.post<{ Body: { taskId?: string; kind?: string; note?: string } }>(
     '/api/v1/feedback',
@@ -2313,6 +2369,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   // -------------------------------------------------------------------------
+  // Catalogue, archive and data API groups (§29.2)
+  // -------------------------------------------------------------------------
+  registerReadApi({ app, db, pool, blobStore, identityOf, fail });
+
+  // -------------------------------------------------------------------------
   // WebSocket: snapshot + sequence (§24.2)
   // -------------------------------------------------------------------------
   app.register(async (instance) => {
@@ -2453,6 +2514,7 @@ function httpStatusFor(code: string): number {
       return 422;
     case 'RESULT_UNKNOWN':
     case 'EXECUTION_TIMEOUT':
+    case 'PROVIDER_TIMEOUT':
       return 504;
     default:
       return 500;
@@ -2529,7 +2591,27 @@ export async function main(): Promise<void> {
   const app = await buildServer({ config, pool, db });
   await app.listen({ host: '127.0.0.1', port: config.server.port });
 
+  /**
+   * Single-process deployment keeps background coordination inline. Set `WH_WORKER_INLINE=false`
+   * when a standalone `apps/worker` process is running; otherwise the outbox would be drained by
+   * two publishers (at-least-once delivery stays correct, but duplicate log lines are noise).
+   */
+  const worker = config.worker.inline
+    ? startWorkerLoop({
+        db,
+        pool,
+        sink: jsonLineSink((line) => process.stdout.write(`${line}\n`)),
+        intervalMs: config.worker.intervalMs,
+        onError: (err) => {
+          process.stderr.write(
+            `worker tick failed: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        },
+      })
+    : null;
+
   const shutdown = async (): Promise<void> => {
+    worker?.stop();
     await app.close();
     await pool.end();
     process.exit(0);

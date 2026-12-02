@@ -18,8 +18,8 @@
 
 import { and, desc, eq } from 'drizzle-orm';
 
-import { ProtocolError, newId } from '@world-harness/protocol';
-import { tables, type Db, type Tx } from '@world-harness/events';
+import { ProtocolError, newId, OPTIMIZATION_EVENTS } from '@world-harness/protocol';
+import { EventStore, tables, type Db, type Tx } from '@world-harness/events';
 
 export const OPTIMIZATION_AREAS = [
   'prompt',
@@ -93,6 +93,32 @@ export interface ProposalView {
   readonly created_at: string;
 }
 
+/** Optimisation facts (§38.6): the lifecycle is auditable and never self-approved. */
+async function appendOptimizationEvent(
+  tx: Tx,
+  input: {
+    readonly tenantId: string;
+    readonly eventType: string;
+    readonly proposalId: string;
+    readonly data?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const store = new EventStore(tx);
+  await store.append(
+    {
+      tenant_id: input.tenantId,
+      occurred_at: new Date().toISOString(),
+      received_at: new Date().toISOString(),
+      source: { kind: 'system', id: 'optimisation-review' },
+      subject: { kind: 'optimization_proposal', id: input.proposalId },
+      sensitivity: 'internal',
+      event_type: input.eventType,
+      data: { proposal_id: input.proposalId, ...(input.data ?? {}) },
+    },
+    newId(),
+  );
+}
+
 export async function proposeOptimization(tx: Tx, input: ProposalInput): Promise<ProposalView> {
   if (input.evidence.sample_task_ids.length === 0) {
     throw new ProtocolError(
@@ -132,6 +158,17 @@ export async function proposeOptimization(tx: Tx, input: ProposalInput): Promise
     .returning();
 
   if (row === undefined) throw new Error('optimisation insert returned no row');
+  await appendOptimizationEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OPTIMIZATION_EVENTS.proposed,
+    proposalId: row.id,
+    data: {
+      area: input.area,
+      root_cause: input.rootCause,
+      samples: input.evidence.sample_task_ids.length,
+      regression_test: input.regressionTest.name,
+    },
+  });
   return toView(row);
 }
 
@@ -185,6 +222,13 @@ export async function approveOptimization(
     .where(eq(tables.optimizationProposals.id, row.id))
     .returning();
 
+  await appendOptimizationEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OPTIMIZATION_EVENTS.approved,
+    proposalId: row.id,
+    data: { approved_by: input.approvedBy },
+  });
+
   return toView(updated!);
 }
 
@@ -219,6 +263,13 @@ export async function setCanary(
     .where(eq(tables.optimizationProposals.id, row.id))
     .returning();
 
+  await appendOptimizationEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OPTIMIZATION_EVENTS.canaryStarted,
+    proposalId: row.id,
+    data: { percent: input.percent },
+  });
+
   return toView(updated!);
 }
 
@@ -244,6 +295,13 @@ export async function applyOptimization(
     .set({ status: 'applied', appliedAt: new Date(input.nowMs), updatedAt: new Date(input.nowMs) })
     .where(eq(tables.optimizationProposals.id, row.id))
     .returning();
+
+  await appendOptimizationEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OPTIMIZATION_EVENTS.applied,
+    proposalId: row.id,
+    data: { canary_percent: row.canaryPercent },
+  });
 
   return toView(updated!);
 }
@@ -272,6 +330,13 @@ export async function rollbackOptimization(
     })
     .where(eq(tables.optimizationProposals.id, row.id))
     .returning();
+
+  await appendOptimizationEvent(tx, {
+    tenantId: input.tenantId,
+    eventType: OPTIMIZATION_EVENTS.rolledBack,
+    proposalId: row.id,
+    data: { reason: input.reason },
+  });
 
   return toView(updated!);
 }

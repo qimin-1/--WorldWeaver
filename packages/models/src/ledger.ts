@@ -15,10 +15,10 @@
  *     after the money is spent (§9.6 "任务达到预算后停止发起新模型请求").
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
-import { newId, ProtocolError, type Sensitivity } from '@world-harness/protocol';
-import type { Db, Tx } from '@world-harness/events';
+import { newId, MODEL_EVENTS, ProtocolError, type Sensitivity } from '@world-harness/protocol';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 export interface RecordUsageInput {
@@ -92,6 +92,46 @@ export async function recordUsage(tx: Tx, input: RecordUsageInput): Promise<{ re
       .update(tables.tasks)
       .set({ spentModelMinor: sql`${tables.tasks.spentModelMinor} + ${input.costMinor}` })
       .where(and(eq(tables.tasks.tenantId, input.tenantId), eq(tables.tasks.id, input.taskId)));
+  }
+
+  const lifecycleEvent =
+    input.status === 'succeeded'
+      ? MODEL_EVENTS.streamFinished
+      : input.status === 'cancelled'
+        ? MODEL_EVENTS.requestCancelled
+        : MODEL_EVENTS.requestFailed;
+
+  const store = new EventStore(tx);
+  for (const eventType of [lifecycleEvent, MODEL_EVENTS.usageRecorded]) {
+    await store.append(
+      {
+        tenant_id: input.tenantId,
+        occurred_at: now.toISOString(),
+        received_at: new Date().toISOString(),
+        source: { kind: 'system', id: 'model-gateway' },
+        subject: { kind: 'model_request', id: requestId },
+        ...(input.agentInstanceId === null ? {} : { agent_instance_id: input.agentInstanceId }),
+        ...(input.taskId === null ? {} : { task_id: input.taskId }),
+        ...(input.attemptId === null ? {} : { attempt_id: input.attemptId }),
+        ...(input.traceId === null ? {} : { trace_id: input.traceId }),
+        sensitivity: 'internal',
+        event_type: eventType,
+        data: {
+          request_id: requestId,
+          provider_id: input.providerId,
+          model: input.model,
+          status: input.status,
+          input_tokens: input.inputTokens,
+          output_tokens: input.outputTokens,
+          cost_minor: input.costMinor,
+          currency: input.costMinor === null ? 'unknown' : 'USD',
+          ...(input.errorCode === undefined || input.errorCode === null
+            ? {}
+            : { error_code: input.errorCode }),
+        },
+      },
+      newId(),
+    );
   }
 
   return { requestId };
@@ -190,4 +230,69 @@ export async function summarizeSpend(
     costMinor: Number(row?.costMinor ?? 0),
     unknownPricedRequests: Number(row?.unknown ?? 0),
   };
+}
+
+/** Tenant-wide spend, for the model panel and the daily check (§47.1). */
+export async function summarizeTenantSpend(db: Db | Tx, tenantId: string): Promise<SpendSummary> {
+  const rows = await db
+    .select({
+      requests: sql<string>`count(*)`,
+      inputTokens: sql<string>`coalesce(sum(${tables.usageLedger.inputTokens}), 0)`,
+      outputTokens: sql<string>`coalesce(sum(${tables.usageLedger.outputTokens}), 0)`,
+      costMinor: sql<string>`coalesce(sum(${tables.usageLedger.costMinor}), 0)`,
+      unknown: sql<string>`count(*) filter (where ${tables.usageLedger.currency} = 'unknown')`,
+    })
+    .from(tables.usageLedger)
+    .where(eq(tables.usageLedger.tenantId, tenantId));
+
+  const row = rows[0];
+  return {
+    modelRequests: Number(row?.requests ?? 0),
+    inputTokens: Number(row?.inputTokens ?? 0),
+    outputTokens: Number(row?.outputTokens ?? 0),
+    costMinor: Number(row?.costMinor ?? 0),
+    unknownPricedRequests: Number(row?.unknown ?? 0),
+  };
+}
+
+export interface ModelRequestView {
+  readonly request_id: string;
+  readonly provider_id: string;
+  readonly model: string;
+  readonly status: string;
+  readonly task_id: string | null;
+  readonly agent_instance_id: string | null;
+  readonly input_tokens: number | null;
+  readonly output_tokens: number | null;
+  readonly cost_minor: number | null;
+  readonly error_code: string | null;
+  readonly created_at: string;
+}
+
+/** Recent model requests, newest first. Metadata only — never the prompt or completion. */
+export async function listModelRequests(
+  db: Db,
+  tenantId: string,
+  limit = 50,
+): Promise<readonly ModelRequestView[]> {
+  const rows = await db
+    .select()
+    .from(tables.modelRequests)
+    .where(eq(tables.modelRequests.tenantId, tenantId))
+    .orderBy(desc(tables.modelRequests.createdAt))
+    .limit(Math.min(limit, 200));
+
+  return rows.map((row) => ({
+    request_id: row.id,
+    provider_id: row.providerId,
+    model: row.model,
+    status: row.status,
+    task_id: row.taskId,
+    agent_instance_id: row.agentInstanceId,
+    input_tokens: row.inputTokens,
+    output_tokens: row.outputTokens,
+    cost_minor: row.actualCostMinor ?? row.estimatedCostMinor,
+    error_code: row.errorCode,
+    created_at: row.createdAt.toISOString(),
+  }));
 }

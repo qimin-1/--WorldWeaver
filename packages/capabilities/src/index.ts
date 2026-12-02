@@ -45,6 +45,33 @@ export { preflight, bindingFor } from './tool-preflight.js';
 
 export { takeLease, executeWithLease } from './tool-execution.js';
 
+export {
+  OPERATION_STAGES,
+  canAdvanceOperation,
+  beginOperation,
+  advanceOperation,
+  recordProviderOperationId,
+  findOperation,
+  getOperation,
+  listOperations,
+  reconcileOperation,
+  countUnknownOperations,
+  type OperationStage,
+  type OperationView,
+  type BeginOperationInput,
+  type AdvanceOperationInput,
+} from './operations.js';
+
+export {
+  listCapabilities,
+  getCapability,
+  listProviders,
+  listProviderBindings,
+  type CapabilityView,
+  type ProviderView,
+  type ProviderBindingView,
+} from './catalog.js';
+
 export type {
   CallContext,
   CallResult,

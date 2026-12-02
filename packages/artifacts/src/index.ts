@@ -12,8 +12,11 @@ export {
   revokeDownloadGrant,
   revokeDownloadGrantsForArtifact,
   resetDownloadGrants,
+  listArtifacts,
+  getArtifact,
   type BlobStore,
   type StoreArtifactInput,
   type ArtifactRecord,
   type DownloadGrant,
+  type ArtifactView,
 } from './artifacts.js';

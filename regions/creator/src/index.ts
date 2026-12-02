@@ -9,6 +9,7 @@
 export {
   BLUEPRINT_STATUSES,
   REGION_KINDS,
+  blueprintDocument,
   createBlueprint,
   findSimilar,
   listBlueprints,

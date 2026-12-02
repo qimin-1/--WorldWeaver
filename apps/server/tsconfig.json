@@ -77,6 +77,21 @@
     },
     {
       "path": "../../packages/continuity"
+    },
+    {
+      "path": "../../packages/artifacts"
+    },
+    {
+      "path": "../../packages/knowledge"
+    },
+    {
+      "path": "../../packages/memories"
+    },
+    {
+      "path": "../../packages/nodes"
+    },
+    {
+      "path": "../../packages/schemas"
     }
   ]
 }

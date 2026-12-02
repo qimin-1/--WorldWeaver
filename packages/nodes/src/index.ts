@@ -7,15 +7,19 @@ export {
   enrolNode,
   hashCredential,
   recordHeartbeat,
+  authenticateNode,
   markStaleNodesOffline,
   revokeNode,
   declaredCapabilities,
   resetEnrolments,
+  listNodes,
+  getNode,
   type EnrolmentToken,
   type NodeIdentity,
   type EnrolNodeInput,
   type HeartbeatInput,
   type HeartbeatResult,
+  type NodeView,
 } from './enrolment.js';
 
 export {
