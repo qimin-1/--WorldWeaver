@@ -291,6 +291,12 @@ export const worldStore = {
     state.listMode = !state.listMode;
   },
 
+  /** Close every selection and panel in one action (the prototype inspector's close button). */
+  closePanels(): void {
+    clearSelection(null);
+    hidePanels(null);
+  },
+
   /** Record a freshly prepared proposal: the hash and the parameters it is bound to. */
   setLabPrepared(input: {
     prepared: SimulationPrepared;

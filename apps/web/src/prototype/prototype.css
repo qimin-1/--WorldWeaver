@@ -1,0 +1,103 @@
+/**
+ * Design-review prototype tokens.
+ *
+ * Loaded only by prototype.html. The production console keeps styles.css unchanged until the
+ * design is approved, so a reviewer can compare the two without the prototype leaking into it.
+ */
+
+.proto-root {
+  --p-bg: #050d12;
+  --p-bg-deep: #03080c;
+  --p-surface: rgba(8, 23, 30, 0.82);
+  --p-surface-solid: #0a1a22;
+  --p-surface-raised: rgba(15, 38, 46, 0.9);
+  --p-line: rgba(139, 198, 203, 0.14);
+  --p-line-strong: rgba(139, 198, 203, 0.3);
+  --p-text: #e8f3f2;
+  --p-dim: #91aaad;
+  --p-faint: #5f787c;
+  --p-mint: #55e6b0;
+  --p-cyan: #58c8ff;
+  --p-amber: #f5b95c;
+  --p-coral: #ff7a7a;
+  --p-ice: #a8d8e0;
+  --p-mono: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
+  --p-sans:
+    'Inter', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: var(--p-text);
+  font-family: var(--p-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background:
+    radial-gradient(120% 90% at 50% 115%, rgba(44, 118, 125, 0.22), transparent 58%),
+    radial-gradient(80% 60% at 12% -10%, rgba(88, 200, 255, 0.1), transparent 62%),
+    radial-gradient(70% 60% at 96% 0%, rgba(85, 230, 176, 0.07), transparent 60%),
+    linear-gradient(180deg, #061118 0%, #040b10 55%, #020609 100%);
+  -webkit-font-smoothing: antialiased;
+}
+
+.proto-root *,
+.proto-root *::before,
+.proto-root *::after {
+  box-sizing: border-box;
+}
+
+.proto-root button {
+  font-family: inherit;
+  color: inherit;
+}
+
+.proto-root .p-mono {
+  font-family: var(--p-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.proto-root .p-dim {
+  color: var(--p-dim);
+}
+
+.proto-root .p-faint {
+  color: var(--p-faint);
+}
+
+.proto-root .p-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 198, 203, 0.28) transparent;
+}
+
+.proto-root .p-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.proto-root .p-scroll::-webkit-scrollbar-thumb {
+  background: rgba(139, 198, 203, 0.24);
+  border-radius: 999px;
+}
+
+.proto-root :focus-visible {
+  outline: 2px solid var(--p-cyan);
+  outline-offset: 3px;
+}
+
+.proto-root .p-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-root *,
+  .proto-root *::before,
+  .proto-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
