@@ -3,15 +3,14 @@
 This is the execution record for the final-acceptance chapters. It separates **automated**,
 **manual/observed**, and **not run** evidence; a section is not "passed" because the code exists.
 
-Candidate revision: source `d0cb033` (runtime deployed from `67cd91a`; later changes are tests,
-alerts/UI/data-governance reads and the final-acceptance docs), public mirror `6f1467f`,
+Candidate revision: source `704c755` (runtime deployed from `dd29ca1`), public mirror `4ee4de2`,
 production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.1 Preparation
 
 | Requirement                                                         | Status      | Evidence                                                                                                                            |
 | ------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Freeze candidate revision and dependencies                          | done        | source HEAD and lockfile; `pnpm install --frozen-lockfile` on the production host                                                  |
+| Freeze candidate revision and dependencies                          | done        | source HEAD and lockfile; `pnpm install --frozen-lockfile` on the production host                                                   |
 | Build a clean environment                                           | done        | `world_harness_clean_check` created from empty DB, migrations applied in order                                                      |
 | Restore desensitised test data                                      | done        | synthetic seed only; no user private accounts                                                                                       |
 | FakeProvider / simulated node / simulated phone / simulated payment | done        | `packages/models/src/fake-provider.ts`, `apps/server/src/simulations.ts`, `regions/devices` simulated connector, `packages/testing` |
