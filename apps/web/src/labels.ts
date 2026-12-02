@@ -55,6 +55,11 @@ const ZH: Readonly<Record<string, string>> = {
   service: '服务',
   device: '设备',
   virtual: '虚拟',
+  information: '信息',
+  coding: '编码',
+  server: '服务器',
+  news: '新闻',
+  file: '文件',
   healthy: '健康',
   unhealthy: '异常',
   unknown: '未知',
@@ -213,6 +218,7 @@ const FIELD: Readonly<Record<string, string>> = {
   path: '路径',
   window: '窗口',
   impact: '影响',
+  unit: '服务单元',
 };
 
 export function fieldLabel(key: string): string {
