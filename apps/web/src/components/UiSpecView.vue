@@ -9,6 +9,7 @@
  * one is a host change, not a region change.
  */
 import type { UiNode, UiSpec } from '../api.js';
+import { label } from '../labels.js';
 
 defineProps<{ spec: UiSpec & { hideTitle?: boolean } }>();
 
@@ -81,9 +82,9 @@ function isKnown(node: UiNode): boolean {
           v-else-if="node.kind === 'button'"
           class="ghost"
           disabled
-          :title="`declared action: ${node.action?.kind}`"
+          :title="`声明的动作：${label(node.action?.kind)}`"
         >
-          {{ node.label }} <span class="faint">({{ node.action?.kind }})</span>
+          {{ node.label }} <span class="faint">（{{ label(node.action?.kind) }}）</span>
         </button>
 
         <section v-else-if="node.kind === 'section'" class="gen-section">
@@ -94,9 +95,7 @@ function isKnown(node: UiNode): boolean {
           />
         </section>
       </template>
-      <p v-else class="faint gen-unknown">
-        unsupported node kind “{{ node.kind }}” was not rendered
-      </p>
+      <p v-else class="faint gen-unknown">不支持的节点类型「{{ node.kind }}」未渲染</p>
     </template>
   </div>
 </template>

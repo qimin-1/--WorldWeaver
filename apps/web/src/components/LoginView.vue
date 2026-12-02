@@ -26,15 +26,13 @@ async function submit(): Promise<void> {
       <div class="head">
         <span class="mark" aria-hidden="true"></span>
         <div>
-          <h2>World Harness</h2>
-          <p class="dim" style="margin: 2px 0 0; font-size: 12.5px">
-            Sign in to observe and control the world.
-          </p>
+          <h2>World Harness · 织界</h2>
+          <p class="dim" style="margin: 2px 0 0; font-size: 12.5px">登录后观察并控制这个世界。</p>
         </div>
       </div>
 
       <label>
-        <span class="label">Username</span>
+        <span class="label">用户名</span>
         <input
           v-model="username"
           autocomplete="username"
@@ -44,14 +42,14 @@ async function submit(): Promise<void> {
       </label>
 
       <label>
-        <span class="label">Password</span>
+        <span class="label">密码</span>
         <input v-model="password" type="password" autocomplete="current-password" />
       </label>
 
       <p v-if="props.error" class="err" role="alert">{{ props.error }}</p>
 
       <button class="primary" type="submit" :disabled="busy">
-        {{ busy ? 'Signing in…' : 'Sign in' }}
+        {{ busy ? '登录中…' : '登录' }}
       </button>
     </form>
   </div>

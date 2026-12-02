@@ -16,6 +16,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiFailure, api, type SecretView } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 type Tab = 'vault' | 'lab';
@@ -49,7 +50,8 @@ async function loadSecrets(): Promise<void> {
   try {
     secrets.value = (await api.vaultSecrets()).secrets;
   } catch (err) {
-    vaultError.value = err instanceof ApiFailure ? err.detail.message : 'could not load the vault';
+    vaultError.value =
+      err instanceof ApiFailure ? humanError(err, '无法加载保险柜') : '无法加载保险柜';
   }
 }
 
@@ -89,7 +91,7 @@ async function prepare(): Promise<void> {
     await worldStore.refresh();
   } catch (err) {
     labError.value =
-      err instanceof ApiFailure ? err.detail.message : 'could not prepare the action';
+      err instanceof ApiFailure ? humanError(err, '无法准备该操作') : '无法准备该操作';
   } finally {
     busy.value = false;
   }
@@ -108,7 +110,7 @@ async function execute(): Promise<void> {
     worldStore.setLabResult(outcome);
     await worldStore.refresh();
   } catch (err) {
-    labError.value = err instanceof ApiFailure ? err.detail.message : 'execution was refused';
+    labError.value = err instanceof ApiFailure ? humanError(err, '执行被拒绝') : '执行被拒绝';
   } finally {
     busy.value = false;
   }
@@ -126,7 +128,7 @@ async function reconcile(): Promise<void> {
     worldStore.setLabReconcile(`${response.status}: ${response.conclusion}`);
     await worldStore.refresh();
   } catch (err) {
-    labError.value = err instanceof ApiFailure ? err.detail.message : 'reconciliation failed';
+    labError.value = err instanceof ApiFailure ? humanError(err, '对账失败') : '对账失败';
   } finally {
     busy.value = false;
   }
@@ -149,12 +151,10 @@ watch(capability, reset);
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>Safety</h2>
-        <p class="dim" style="font-size: 12px">
-          References and authorisations. Secret material is deliberately not reachable from here.
-        </p>
+        <h2>安全</h2>
+        <p class="dim" style="font-size: 12px">凭据引用与授权。密钥原文从这里永远不可读。</p>
       </div>
-      <button class="ghost" @click="worldStore.toggleSafety()">Close</button>
+      <button class="ghost" @click="worldStore.toggleSafety()">关闭</button>
     </header>
 
     <div class="tabs" role="tablist">
@@ -164,7 +164,7 @@ watch(capability, reset);
         :class="{ on: tab === 'vault' }"
         @click="tab = 'vault'"
       >
-        Vault
+        保险柜
       </button>
       <button
         role="tab"
@@ -172,61 +172,60 @@ watch(capability, reset);
         :class="{ on: tab === 'lab' }"
         @click="tab = 'lab'"
       >
-        Risk lab (simulated)
+        风险实验室（模拟）
       </button>
     </div>
 
     <section v-if="tab === 'vault'">
       <p v-if="secrets.length === 0 && vaultError === null" class="dim empty">
-        No secrets are stored. A grant needs one; the risk lab creates its own on first use.
+        还没有存储任何密钥。授权需要一个密钥；风险实验室会在首次使用时自动创建。
       </p>
       <ul class="rows">
         <li v-for="secret in secrets" :key="secret.secret_id" class="row">
           <div class="row-main">
             <span class="row-title">{{ secret.name }}</span>
             <span class="faint row-sub mono">
-              {{ secret.provider_kind }} · {{ secret.scopes.join(', ') || 'no scopes' }}
+              {{ secret.provider_kind }} · {{ secret.scopes.join(', ') || '无作用域' }}
             </span>
           </div>
-          <span v-if="secret.revoked_at" class="chip bad">revoked</span>
-          <span v-else class="chip ok">active</span>
+          <span v-if="secret.revoked_at" class="chip bad">已撤销</span>
+          <span v-else class="chip ok">有效</span>
         </li>
       </ul>
       <p class="faint note">
-        Rotation and revocation are owner-only API calls; this build has no material in any
-        response, so a stolen browser session cannot read a secret.
+        轮换和撤销是仅限所有者的 API
+        调用；本版本任何响应都不包含密钥原文，即使浏览器会话被盗也读不到密钥。
       </p>
       <p v-if="vaultError" class="err" role="alert">{{ vaultError }}</p>
     </section>
 
     <section v-else>
       <p class="notice" role="note">
-        Everything below runs against a <strong>simulated</strong> provider. It cannot reach a real
-        payment account or a real service manager, and every receipt says
-        <span class="mono">simulated: true</span>.
+        下面所有操作都运行在<strong>模拟</strong>提供方上，无法触达真实支付账户或真实服务管理器；每张回执都带有
+        <span class="mono">simulated: true</span>。
       </p>
 
       <div class="form">
         <label class="field">
-          <span class="k">Capability</span>
+          <span class="k">能力</span>
           <select v-model="capability">
-            <option value="payment.recharge.execute.v1">Payment recharge (R3)</option>
-            <option value="server.service.restart.v1">Service restart (R3)</option>
+            <option value="payment.recharge.execute.v1">支付充值（R3）</option>
+            <option value="server.service.restart.v1">服务重启（R3）</option>
           </select>
         </label>
 
         <template v-if="isPayment">
           <label class="field">
-            <span class="k">Amount (CNY)</span>
+            <span class="k">金额（元）</span>
             <input v-model.number="amount" type="number" min="1" max="1000" />
           </label>
           <label class="field">
-            <span class="k">Phone</span>
+            <span class="k">手机号</span>
             <input v-model="target" type="text" />
           </label>
         </template>
         <label v-else class="field">
-          <span class="k">Unit</span>
+          <span class="k">服务单元</span>
           <select v-model="unit">
             <option value="nginx">nginx</option>
             <option value="demo-api">demo-api</option>
@@ -236,7 +235,7 @@ watch(capability, reset);
 
       <div class="actions">
         <button class="primary" :disabled="busy" @click="prepare">
-          {{ busy ? 'Working…' : 'Prepare proposal' }}
+          {{ busy ? '处理中…' : '准备提案' }}
         </button>
         <button
           v-if="prepared"
@@ -244,29 +243,28 @@ watch(capability, reset);
           :disabled="busy || result !== null"
           @click="execute"
         >
-          Execute approved action
+          执行已批准的操作
         </button>
-        <button v-if="prepared" class="ghost" :disabled="busy" @click="reset">Reset</button>
+        <button v-if="prepared" class="ghost" :disabled="busy" @click="reset">重置</button>
       </div>
 
       <div v-if="prepared" class="card inner">
         <div class="fact">
-          <span class="k">Approval</span>
+          <span class="k">审批</span>
           <span class="v mono">{{ prepared.approval_id.slice(0, 8) }}…</span>
         </div>
         <div class="fact">
-          <span class="k">Proposal hash</span>
+          <span class="k">提案哈希</span>
           <span class="v mono">{{ prepared.proposal_hash.slice(0, 22) }}…</span>
         </div>
         <div class="fact">
-          <span class="k">Task</span>
+          <span class="k">任务</span>
           <button class="link" @click="worldStore.selectTask(prepared.task_id)">
             {{ prepared.task_id.slice(0, 8) }}…
           </button>
         </div>
         <p class="faint">
-          Approve it in the approvals list, then execute. Executing with different parameters than
-          these will be refused — the approval is bound to the hash above.
+          先到审批中心批准，再回来执行。用与这里不同的参数执行会被拒绝——审批绑定在上面的哈希上。
         </p>
         <pre v-if="preparedPreview" class="payload mono">{{
           JSON.stringify(preparedPreview, null, 2)
@@ -275,33 +273,33 @@ watch(capability, reset);
 
       <div v-if="result" class="card inner" :class="`res-${result.status}`">
         <div class="fact">
-          <span class="k">Outcome</span>
-          <span class="v">{{ result.status.replace('_', ' ') }}</span>
+          <span class="k">结果</span>
+          <span class="v">{{ label(result.status) }}</span>
         </div>
         <div v-if="result.receipt" class="fact">
-          <span class="k">Receipt (simulated)</span>
+          <span class="k">回执（模拟）</span>
           <span class="v mono">{{ result.receipt.externalId }}</span>
         </div>
         <div v-if="result.verification" class="fact">
-          <span class="k">Verification</span>
+          <span class="k">核验</span>
           <span class="v">
-            {{ result.verification.conclusion }} ·
-            {{ result.verification.highestGrade ?? 'no evidence' }} ·
+            {{ label(result.verification.conclusion) }} ·
+            {{ result.verification.highestGrade ?? '无证据' }} ·
             {{ result.verification.checksPassed }}/{{
               result.verification.checksPassed + result.verification.checksFailed
             }}
-            checks
+            项检查通过
           </span>
         </div>
-        <p v-if="result.reason" class="dim">refused: {{ result.reason }}</p>
-        <p v-if="result.code" class="dim">provider: {{ result.code }}</p>
+        <p v-if="result.reason" class="dim">拒绝原因：{{ result.reason }}</p>
+        <p v-if="result.code" class="dim">提供方返回：{{ result.code }}</p>
         <button
           v-if="result.status === 'result_unknown'"
           class="primary"
           :disabled="busy"
           @click="reconcile"
         >
-          Reconcile by asking the provider
+          向提供方查询并对账
         </button>
         <p v-if="reconcileNote" class="ok-text">{{ reconcileNote }}</p>
         <ul v-if="result.verification" class="reasons">

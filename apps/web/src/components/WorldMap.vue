@@ -21,6 +21,7 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const state = worldStore.state;
@@ -148,7 +149,7 @@ function draw(): void {
   const regions = view.world.regions;
   if (regions.length === 0) {
     const empty = new Text({
-      text: 'No regions yet. Create one through the region-creator to populate the world.',
+      text: '还没有区域。到「创建」面板创建第一个区域，世界就会出现在这里。',
       style: { fontFamily: 'Inter, sans-serif', fontSize: 13, fill: palette.textDim },
     });
     empty.x = width / 2 - empty.width / 2;
@@ -225,24 +226,21 @@ function draw(): void {
     name.y = y + 12;
 
     const meta = new Text({
-      text: `${region.kind} · ${region.state} · ${region.health}`,
+      text: `${label(region.kind)} · ${label(region.state)} · ${label(region.health)}`,
       style: { fontFamily: 'JetBrains Mono, monospace', fontSize: 10.5, fill: palette.textDim },
     });
     meta.x = x + 13;
     meta.y = y + 36;
 
     const occupancy = new Text({
-      text: `${region.worker_count} workers · ${region.observer_count} observers`,
+      text: `${region.worker_count} 名执行者 · ${region.observer_count} 名观察者`,
       style: { fontFamily: 'JetBrains Mono, monospace', fontSize: 10.5, fill: palette.textDim },
     });
     occupancy.x = x + 13;
     occupancy.y = y + 54;
 
     const taskLine = new Text({
-      text:
-        region.running_tasks > 0
-          ? `${region.running_tasks} task${region.running_tasks === 1 ? '' : 's'} running`
-          : 'idle',
+      text: region.running_tasks > 0 ? `${region.running_tasks} 个任务运行中` : '空闲',
       style: {
         fontFamily: 'JetBrains Mono, monospace',
         fontSize: 10.5,
@@ -443,12 +441,12 @@ onBeforeUnmount(() => {
   <div class="map">
     <!-- List mode is a real alternative view of the same projection, not a fallback error page. -->
     <p v-if="canvasFailed" class="canvas-note">
-      The 2D canvas could not start in this browser, so the world is shown as a list. Nothing is
-      missing — every region and agent below comes from the same projection.
+      此浏览器无法启动 2D
+      画布，已自动切换为列表视图。信息没有缺失——下面每个区域和智能体都来自同一份投影。
     </p>
     <div v-if="state.listMode" class="list scroll">
       <div v-if="visibleRegions.length === 0" class="empty dim">
-        No regions yet. The region-creator is where the first one comes from.
+        还没有区域。到「创建」面板创建第一个区域。
       </div>
       <article
         v-for="region in visibleRegions"
@@ -463,7 +461,7 @@ onBeforeUnmount(() => {
         <div>
           <h3>{{ region.display_name }}</h3>
           <p class="dim mono" style="font-size: 11px">
-            {{ region.slug }} · {{ region.kind }} · {{ region.state }}
+            {{ region.slug }} · {{ label(region.kind) }} · {{ label(region.state) }}
           </p>
         </div>
         <div class="stats">
@@ -476,14 +474,16 @@ onBeforeUnmount(() => {
                   : 'var(--text-faint)',
               }"
             ></span
-            >{{ region.health }}</span
+            >{{ label(region.health) }}</span
           >
-          <span class="chip mono">{{ region.worker_count }}w / {{ region.observer_count }}o</span>
-          <span class="chip mono">{{ region.running_tasks }} tasks</span>
+          <span class="chip mono"
+            >{{ region.worker_count }} 执行 / {{ region.observer_count }} 观察</span
+          >
+          <span class="chip mono">{{ region.running_tasks }} 个任务</span>
         </div>
       </article>
 
-      <h3 class="agents-title">Agents</h3>
+      <h3 class="agents-title">智能体</h3>
       <div
         v-for="agent in state.view?.world.agents ?? []"
         :key="agent.agent_instance_id"
@@ -501,15 +501,15 @@ onBeforeUnmount(() => {
           <span class="dot activity-dot"></span>
           <div>
             <h3>
-              {{ agent.display_name }} <span class="faint">· {{ agent.role }}</span>
+              {{ agent.display_name }} <span class="faint">· {{ label(agent.role) }}</span>
             </h3>
             <p class="dim" style="font-size: 11.5px">
-              {{ agent.task_title ?? 'no task'
+              {{ agent.task_title ?? '无任务'
               }}<span v-if="agent.current_step"> · {{ agent.current_step }}</span>
             </p>
           </div>
         </div>
-        <span class="chip">{{ agent.activity }}</span>
+        <span class="chip">{{ label(agent.activity) }}</span>
       </div>
     </div>
 

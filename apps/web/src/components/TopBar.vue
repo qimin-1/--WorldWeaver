@@ -8,6 +8,7 @@
 import { computed, ref } from 'vue';
 
 import { ApiFailure, api } from '../api.js';
+import { connectionLabel as zhConnection, humanError } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const state = worldStore.state;
@@ -17,18 +18,7 @@ const error = ref<string | null>(null);
 const counts = computed(() => state.view?.world.counts);
 const stopped = computed(() => state.view?.permissions.is_stopped === true);
 
-const connectionLabel = computed(() => {
-  switch (state.connection) {
-    case 'live':
-      return 'live';
-    case 'connecting':
-      return 'connecting';
-    case 'reconnecting':
-      return 'reconnecting';
-    default:
-      return 'offline';
-  }
-});
+const connectionLabel = computed(() => zhConnection(state.connection));
 
 async function toggleStop(): Promise<void> {
   busy.value = true;
@@ -38,7 +28,7 @@ async function toggleStop(): Promise<void> {
     else await api.stop('stopped from the console');
     await worldStore.refresh();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'control failed';
+    error.value = err instanceof ApiFailure ? humanError(err, '控制操作失败') : '控制操作失败';
   } finally {
     busy.value = false;
   }
@@ -54,32 +44,32 @@ async function signOut(): Promise<void> {
     <div class="brand">
       <span class="mark" aria-hidden="true"></span>
       <div>
-        <h1>World Harness</h1>
+        <h1>World Harness · 织界</h1>
         <p class="faint mono" style="font-size: 11px">
-          seq {{ state.view?.as_of_sequence ?? '—' }} · {{ connectionLabel }}
+          事件序号 {{ state.view?.as_of_sequence ?? '—' }} · {{ connectionLabel }}
         </p>
       </div>
     </div>
 
-    <div class="counters" role="group" aria-label="World counters">
+    <div class="counters" role="group" aria-label="世界计数">
       <span class="chip"
-        ><b class="mono">{{ counts?.regions ?? 0 }}</b> regions</span
+        ><b class="mono">{{ counts?.regions ?? 0 }}</b> 个区域</span
       >
       <span class="chip"
-        ><b class="mono">{{ counts?.active_agents ?? 0 }}</b> agents</span
+        ><b class="mono">{{ counts?.active_agents ?? 0 }}</b> 个智能体</span
       >
       <span class="chip"
-        ><b class="mono">{{ counts?.running_tasks ?? 0 }}</b> running</span
+        ><b class="mono">{{ counts?.running_tasks ?? 0 }}</b> 个运行任务</span
       >
       <button
         class="chip as-button"
         :class="{ attention: (counts?.pending_approvals ?? 0) > 0 }"
         @click="worldStore.toggleApprovals()"
       >
-        <b class="mono">{{ counts?.pending_approvals ?? 0 }}</b> approvals
+        <b class="mono">{{ counts?.pending_approvals ?? 0 }}</b> 个待审批
       </button>
       <span v-if="(counts?.result_unknown ?? 0) > 0" class="chip warn">
-        <b class="mono">{{ counts?.result_unknown }}</b> unknown results
+        <b class="mono">{{ counts?.result_unknown }}</b> 个结果未知
       </span>
     </div>
 
@@ -89,38 +79,38 @@ async function signOut(): Promise<void> {
         :class="{ active: state.listMode }"
         @click="worldStore.toggleListMode()"
       >
-        {{ state.listMode ? 'Map view' : 'List view' }}
+        {{ state.listMode ? '地图视角' : '列表视角' }}
       </button>
       <button
         class="ghost"
         :class="{ active: state.showSafety }"
         @click="worldStore.toggleSafety()"
       >
-        Safety
+        安全
       </button>
       <button class="ghost" :class="{ active: state.showWork }" @click="worldStore.toggleWork()">
-        Work
+        工作
       </button>
       <button
         class="ghost"
         :class="{ active: state.showCreator }"
         @click="worldStore.toggleCreator()"
       >
-        Create
+        创建
       </button>
       <button
         class="ghost"
         :class="{ active: state.showDevices }"
         @click="worldStore.toggleDevices()"
       >
-        Devices
+        设备
       </button>
       <button
         class="ghost"
-        :title="state.reduceMotion ? 'Enable motion' : 'Reduce motion'"
+        :title="state.reduceMotion ? '开启动画' : '减少动画'"
         @click="worldStore.toggleMotion()"
       >
-        {{ state.reduceMotion ? 'Motion off' : 'Motion on' }}
+        {{ state.reduceMotion ? '动画已关' : '动画已开' }}
       </button>
       <button
         class="stop"
@@ -133,10 +123,10 @@ async function signOut(): Promise<void> {
           class="dot"
           :style="{ background: stopped ? 'var(--danger)' : 'var(--accent)' }"
         ></span>
-        {{ stopped ? 'World stopped — resume' : 'Stop everything' }}
+        {{ stopped ? '世界已暂停——恢复' : '暂停一切' }}
       </button>
       <span class="who dim">{{ state.user?.username }}</span>
-      <button class="ghost" @click="signOut">Sign out</button>
+      <button class="ghost" @click="signOut">退出登录</button>
     </div>
 
     <p v-if="error" class="err" role="alert">{{ error }}</p>

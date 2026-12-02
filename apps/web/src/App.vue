@@ -7,6 +7,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiFailure } from './api.js';
+import { humanError } from './labels.js';
 import { worldStore } from './store.js';
 import AgentPanel from './components/AgentPanel.vue';
 import ApprovalCenter from './components/ApprovalCenter.vue';
@@ -74,8 +75,8 @@ async function handleLogin(username: string, password: string): Promise<void> {
   } catch (err) {
     loginError.value =
       err instanceof ApiFailure
-        ? err.detail.message
-        : 'Sign-in failed. Check the centre is running.';
+        ? humanError(err, '登录失败，请检查服务是否在运行。')
+        : '登录失败，请检查服务是否在运行。';
   }
 }
 </script>
@@ -86,7 +87,7 @@ async function handleLogin(username: string, password: string): Promise<void> {
 
     <div v-if="booting" class="booting">
       <div class="spinner" aria-hidden="true"></div>
-      <p class="dim">Loading the world…</p>
+      <p class="dim">正在加载世界…</p>
     </div>
 
     <LoginView v-else-if="!state.user" :error="loginError" @submit="handleLogin" />
@@ -95,8 +96,7 @@ async function handleLogin(username: string, password: string): Promise<void> {
       <section class="map-wrap">
         <div v-if="stale" class="banner" role="status">
           <span class="dot" style="background: var(--warn)"></span>
-          Live updates are disconnected — what you see may be out of date. It will reconnect on its
-          own.
+          实时连接已断开——当前画面可能不是最新状态，系统会自动重连。
         </div>
         <WorldMap />
       </section>

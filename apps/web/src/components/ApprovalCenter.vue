@@ -10,6 +10,7 @@
 import { onMounted, ref, watch } from 'vue';
 
 import { ApiFailure, api, type ApprovalDetail } from '../api.js';
+import { fieldLabel, humanError, riskLabel } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const state = worldStore.state;
@@ -22,7 +23,8 @@ async function load(): Promise<void> {
   try {
     approvals.value = (await api.approvals()).approvals;
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'could not load approvals';
+    error.value =
+      err instanceof ApiFailure ? humanError(err, '无法加载审批列表') : '无法加载审批列表';
   }
 }
 
@@ -34,7 +36,8 @@ async function decide(approval: ApprovalDetail, decision: 'approve' | 'reject'):
     await load();
     await worldStore.refresh();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'the decision was not accepted';
+    error.value =
+      err instanceof ApiFailure ? humanError(err, '审批决定未被接受') : '审批决定未被接受';
   } finally {
     busy.value = null;
   }
@@ -58,31 +61,31 @@ watch(() => state.view?.as_of_sequence, load);
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>Approvals</h2>
+        <h2>审批中心</h2>
         <p class="dim" style="font-size: 12px; margin: 2px 0 0">
-          Risk actions wait here. Approving binds to the exact preview shown.
+          高风险操作会停在这里。批准即绑定当前看到的预览内容。
         </p>
       </div>
-      <button class="ghost" @click="worldStore.toggleApprovals()">Close</button>
+      <button class="ghost" @click="worldStore.toggleApprovals()">关闭</button>
     </header>
 
-    <p v-if="approvals.length === 0" class="dim empty">Nothing is waiting for you.</p>
+    <p v-if="approvals.length === 0" class="dim empty">当前没有待你处理的审批。</p>
 
     <article v-for="approval in approvals" :key="approval.approval_id" class="approval">
       <div class="approval-head">
-        <span class="chip" :class="riskTone(approval.risk)">{{ approval.risk }}</span>
+        <span class="chip" :class="riskTone(approval.risk)">{{ riskLabel(approval.risk) }}</span>
         <span class="mono cap">{{ approval.capability }}</span>
-        <span class="faint mono left">{{ secondsLeft(approval.expires_at) }}s left</span>
+        <span class="faint mono left">剩余 {{ secondsLeft(approval.expires_at) }} 秒</span>
       </div>
 
       <dl class="preview">
         <template v-for="(value, key) in approval.preview" :key="key">
-          <dt>{{ key }}</dt>
+          <dt>{{ fieldLabel(key) }}</dt>
           <dd class="mono">{{ value === null ? '—' : String(value) }}</dd>
         </template>
       </dl>
 
-      <p class="hash faint mono">proposal {{ approval.proposal_hash.slice(0, 18) }}…</p>
+      <p class="hash faint mono">提案 {{ approval.proposal_hash.slice(0, 18) }}…</p>
 
       <div class="actions">
         <button
@@ -90,14 +93,14 @@ watch(() => state.view?.as_of_sequence, load);
           :disabled="busy === approval.approval_id"
           @click="decide(approval, 'approve')"
         >
-          Approve exactly this
+          批准此提案
         </button>
         <button
           class="danger"
           :disabled="busy === approval.approval_id"
           @click="decide(approval, 'reject')"
         >
-          Reject
+          拒绝
         </button>
       </div>
     </article>

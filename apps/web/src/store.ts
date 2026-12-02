@@ -160,14 +160,14 @@ function connectSocket(): void {
       state.user = null;
       state.view = null;
       state.connection = 'offline';
-      state.lastError = 'signed out';
+      state.lastError = '已退出登录';
       return;
     }
     scheduleReconnect();
   });
 
   ws.addEventListener('error', () => {
-    state.lastError = 'connection lost';
+    state.lastError = '连接已断开';
   });
 }
 
@@ -193,7 +193,7 @@ export const worldStore = {
     try {
       applyView(await api.projection());
     } catch (err) {
-      state.lastError = err instanceof ApiFailure ? err.detail.message : 'projection unavailable';
+      state.lastError = err instanceof ApiFailure ? err.detail.message : '投影暂不可用';
     }
 
     connectSocket();
@@ -218,7 +218,7 @@ export const worldStore = {
     try {
       applyView(await api.projection());
     } catch (err) {
-      state.lastError = err instanceof ApiFailure ? err.detail.message : 'refresh failed';
+      state.lastError = err instanceof ApiFailure ? err.detail.message : '刷新失败';
     }
   },
 

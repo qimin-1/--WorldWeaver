@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiFailure, api, type TaskDetail } from '../api.js';
+import { eventLabel, humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const props = defineProps<{ taskId: string }>();
@@ -34,11 +35,11 @@ async function reportProblem(): Promise<void> {
       note: feedbackNote.value.trim(),
     });
     feedbackNote.value = '';
-    feedbackState.value = 'Recorded. The review region can pick it up as a sample.';
+    feedbackState.value = '已记录。审核区域可以把它当作样本处理。';
     await worldStore.refresh();
   } catch (err) {
     feedbackState.value =
-      err instanceof ApiFailure ? err.detail.message : 'feedback was not accepted';
+      err instanceof ApiFailure ? humanError(err, '反馈未被接受') : '反馈未被接受';
   } finally {
     sendingFeedback.value = false;
   }
@@ -56,7 +57,7 @@ async function load(): Promise<void> {
   try {
     detail.value = await api.task(props.taskId);
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'could not load this task';
+    error.value = err instanceof ApiFailure ? humanError(err, '无法加载该任务') : '无法加载该任务';
   }
 }
 
@@ -84,36 +85,36 @@ watch(() => state.view?.as_of_sequence, load);
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>{{ detail?.task.title ?? 'Task' }}</h2>
+        <h2>{{ detail?.task.title ?? '任务' }}</h2>
         <p class="dim mono" style="font-size: 11px">{{ props.taskId }}</p>
       </div>
       <span v-if="detail" class="chip" :class="tone(detail.task.status)">
-        {{ detail.task.status.replace('_', ' ') }}
+        {{ label(detail.task.status) }}
       </span>
     </header>
 
     <p v-if="detail" class="goal">{{ detail.task.goal }}</p>
 
     <button v-if="agentId" class="back" @click="worldStore.selectAgent(agentId)">
-      ← Back to the agent running this task
+      ← 返回执行该任务的智能体
     </button>
 
     <section v-if="detail" class="meta">
-      <span class="chip mono">priority {{ detail.task.priority }}</span>
-      <span class="chip mono">spent {{ detail.task.spent_model_minor }} minor</span>
+      <span class="chip mono">优先级 {{ detail.task.priority }}</span>
+      <span class="chip mono">已花费 {{ detail.task.spent_model_minor }} 分</span>
       <span class="chip mono"
-        >started
+        >开始
         {{
           detail.task.started_at ? new Date(detail.task.started_at).toLocaleTimeString() : '—'
         }}</span
       >
       <span v-if="detail.task.finished_at" class="chip mono">
-        finished {{ new Date(detail.task.finished_at).toLocaleTimeString() }}
+        完成 {{ new Date(detail.task.finished_at).toLocaleTimeString() }}
       </span>
     </section>
 
     <section v-if="detail && detail.attempts.length > 0">
-      <h3 class="section-title">Attempts</h3>
+      <h3 class="section-title">尝试记录</h3>
       <ul class="attempts">
         <li
           v-for="attempt in detail.attempts"
@@ -121,8 +122,8 @@ watch(() => state.view?.as_of_sequence, load);
           :class="{ superseded: attempt.superseded }"
         >
           <span class="mono">#{{ attempt.attempt_no }}</span>
-          <span class="chip" :class="tone(attempt.status)">{{ attempt.status }}</span>
-          <span v-if="attempt.superseded" class="chip warn">superseded</span>
+          <span class="chip" :class="tone(attempt.status)">{{ label(attempt.status) }}</span>
+          <span v-if="attempt.superseded" class="chip warn">已被替代</span>
           <span v-if="attempt.error_code" class="mono faint">{{ attempt.error_code }}</span>
           <span class="faint mono grow">
             {{ attempt.started_at ? new Date(attempt.started_at).toLocaleTimeString() : '—' }}
@@ -132,9 +133,9 @@ watch(() => state.view?.as_of_sequence, load);
     </section>
 
     <section>
-      <h3 class="section-title">Timeline</h3>
+      <h3 class="section-title">时间线</h3>
       <div v-if="(detail?.timeline.length ?? 0) === 0" class="dim empty">
-        No events recorded for this task yet.
+        该任务还没有记录事件。
       </div>
       <ol class="timeline">
         <!-- The ordinal is this list's position, not the event's aggregate sequence: a task
@@ -144,7 +145,7 @@ watch(() => state.view?.as_of_sequence, load);
           <span class="seq mono">{{ index + 1 }}</span>
           <div class="entry">
             <div class="entry-head">
-              <span class="type mono">{{ event.type }}</span>
+              <span class="type mono" :title="event.type">{{ eventLabel(event.type) }}</span>
               <span class="faint mono" style="font-size: 10.5px">
                 {{ new Date(event.occurred_at).toLocaleTimeString() }}
               </span>
@@ -158,20 +159,20 @@ watch(() => state.view?.as_of_sequence, load);
     </section>
 
     <section class="report">
-      <h3 class="section-title">Result not right?</h3>
+      <h3 class="section-title">结果不对？</h3>
       <div class="report-row">
-        <select v-model="feedbackKind" aria-label="feedback kind">
-          <option value="incorrect">incorrect</option>
-          <option value="slow">slow</option>
-          <option value="too_expensive">too expensive</option>
-          <option value="unsafe">unsafe</option>
-          <option value="missing_evidence">missing evidence</option>
-          <option value="other">other</option>
+        <select v-model="feedbackKind" aria-label="反馈类型">
+          <option value="incorrect">结果不正确</option>
+          <option value="slow">太慢</option>
+          <option value="too_expensive">成本过高</option>
+          <option value="unsafe">不安全</option>
+          <option value="missing_evidence">缺少证据</option>
+          <option value="other">其他</option>
         </select>
         <input
           v-model="feedbackNote"
           type="text"
-          placeholder="What went wrong?"
+          placeholder="哪里出了问题？"
           @keydown.enter="reportProblem"
         />
         <button
@@ -179,7 +180,7 @@ watch(() => state.view?.as_of_sequence, load);
           :disabled="sendingFeedback || feedbackNote.trim().length === 0"
           @click="reportProblem"
         >
-          {{ sendingFeedback ? 'Sending…' : 'Report' }}
+          {{ sendingFeedback ? '提交中…' : '提交反馈' }}
         </button>
       </div>
       <p v-if="feedbackState" class="faint small">{{ feedbackState }}</p>

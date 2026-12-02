@@ -10,6 +10,7 @@
 import { computed, ref, watch } from 'vue';
 
 import { ApiFailure, api, type TaskView } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const props = defineProps<{ regionId: string }>();
@@ -46,7 +47,7 @@ async function load(): Promise<void> {
     const result = await api.regionTasks(props.regionId);
     tasks.value = result.tasks;
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'could not load this region';
+    error.value = err instanceof ApiFailure ? humanError(err, '无法加载该区域') : '无法加载该区域';
   }
 }
 
@@ -58,44 +59,44 @@ watch(() => state.view?.as_of_sequence, load);
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>{{ region?.display_name ?? 'Region' }}</h2>
+        <h2>{{ region?.display_name ?? '区域' }}</h2>
         <p class="dim mono" style="font-size: 11px">
-          {{ region?.slug ?? props.regionId.slice(0, 8) }} · {{ region?.kind ?? 'unknown kind' }}
+          {{ region?.slug ?? props.regionId.slice(0, 8) }} · {{ label(region?.kind ?? 'unknown') }}
         </p>
       </div>
       <span v-if="region" class="chip">
         <span class="dot" :style="{ background: healthColour(region.health) }"></span
-        >{{ region.health }}
+        >{{ label(region.health) }}
       </span>
     </header>
 
     <section v-if="region" class="facts">
       <div class="fact">
-        <span class="k">State</span>
-        <span class="v">{{ region.state }}</span>
+        <span class="k">状态</span>
+        <span class="v">{{ label(region.state) }}</span>
       </div>
       <div class="fact">
-        <span class="k">Workers</span>
+        <span class="k">执行者</span>
         <span class="v mono">{{ region.worker_count }}</span>
       </div>
       <div class="fact">
-        <span class="k">Observers</span>
+        <span class="k">观察者</span>
         <span class="v mono">{{ region.observer_count }}</span>
       </div>
       <div class="fact">
-        <span class="k">Running tasks</span>
+        <span class="k">运行中任务</span>
         <span class="v mono">{{ region.running_tasks }}</span>
       </div>
       <div class="fact">
-        <span class="k">Pending approvals</span>
+        <span class="k">待审批</span>
         <span class="v mono">{{ region.pending_approvals }}</span>
       </div>
     </section>
 
     <section>
-      <h3 class="section-title">Agents present</h3>
+      <h3 class="section-title">当前在区域内的智能体</h3>
       <p v-if="agentsHere.length === 0" class="dim empty">
-        No agent is standing here. The region exists, but nobody is working in it.
+        这个区域里没有智能体。区域存在，但当前没有人在里面工作。
       </p>
       <ul v-else class="rows">
         <li v-for="agent in agentsHere" :key="agent.agent_instance_id">
@@ -103,27 +104,25 @@ watch(() => state.view?.as_of_sequence, load);
             <span class="dot activity-dot" :class="`a-${agent.activity}`"></span>
             <span class="row-main">
               <span class="row-title">{{ agent.display_name }}</span>
-              <span class="faint row-sub">{{ agent.task_title ?? 'no task' }}</span>
+              <span class="faint row-sub">{{ agent.task_title ?? '无任务' }}</span>
             </span>
-            <span class="chip">{{ agent.activity }}</span>
+            <span class="chip">{{ label(agent.activity) }}</span>
           </button>
         </li>
       </ul>
     </section>
 
     <section>
-      <h3 class="section-title">Tasks in this region</h3>
-      <p v-if="tasks.length === 0" class="dim empty">
-        No task has an active presence session here.
-      </p>
+      <h3 class="section-title">区域内的任务</h3>
+      <p v-if="tasks.length === 0" class="dim empty">这里没有持有有效在场会话的任务。</p>
       <ul v-else class="rows">
         <li v-for="task in tasks" :key="task.task_id">
           <button class="row" @click="worldStore.selectTask(task.task_id)">
             <span class="row-main">
               <span class="row-title">{{ task.title }}</span>
-              <span class="faint row-sub mono">priority {{ task.priority }}</span>
+              <span class="faint row-sub mono">优先级 {{ task.priority }}</span>
             </span>
-            <span class="chip">{{ task.status }}</span>
+            <span class="chip">{{ label(task.status) }}</span>
           </button>
         </li>
       </ul>

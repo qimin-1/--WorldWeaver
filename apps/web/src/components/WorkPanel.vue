@@ -23,6 +23,7 @@ import {
   type OptimizationView,
   type ProjectProposalView,
 } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 type Tab = 'news' | 'discovery' | 'review' | 'domains';
@@ -66,8 +67,8 @@ async function runQuant(): Promise<void> {
     };
     note(
       result.reproducible
-        ? 'Two identical runs produced the same hash — the backtest is reproducible.'
-        : 'The replay hash differs; the engine is not deterministic.',
+        ? '两次相同参数的运行得到同一个哈希——回测可复现。'
+        : '回放哈希不一致；引擎不确定。',
     );
   });
 }
@@ -80,7 +81,7 @@ async function runCommerce(): Promise<void> {
       ok: read.results.filter((item) => item.kind === 'ok').length,
       write: write.detail,
     };
-    note('Reads answered; the write was refused by default, as designed.');
+    note('读取请求已应答；写入按默认策略被拒绝——这正是设计意图。');
   });
 }
 
@@ -88,7 +89,7 @@ async function runMedia(): Promise<void> {
   await guard(async () => {
     const result = await api.mediaRender();
     media.value = { kind: result.outcome.kind, detail: result.outcome.detail };
-    note(`Render manifest produced in the isolated workspace (${result.workspace}).`);
+    note(`已在隔离工作区生成渲染清单（${result.workspace}）。`);
   });
 }
 
@@ -102,7 +103,7 @@ async function guard(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'the action failed';
+    error.value = err instanceof ApiFailure ? humanError(err, '操作失败') : '操作失败';
   } finally {
     busy.value = false;
   }
@@ -146,12 +147,12 @@ async function refresh(): Promise<void> {
 async function addDemoSource(): Promise<void> {
   await guard(async () => {
     await api.addNewsSource({
-      name: 'Demo Wire (synthetic)',
+      name: '演示新闻源（合成）',
       url: 'https://example.invalid/demo-wire/feed.json',
       timezone: 'Asia/Shanghai',
       topics: ['release', 'security', 'projects'],
     });
-    note('Added the synthetic demo source.');
+    note('已添加合成演示源。');
     await loadNews();
   });
 }
@@ -160,8 +161,8 @@ async function fetchNow(): Promise<void> {
   await guard(async () => {
     const report = await api.runNewsCycle();
     note(
-      `Cycle: ${report.ran} fetched, ${report.inserted} new, ${report.skipped} skipped` +
-        (report.failures.length > 0 ? `, ${report.failures.length} failing` : ''),
+      `本轮：抓取 ${report.ran}，新增 ${report.inserted}，跳过 ${report.skipped}` +
+        (report.failures.length > 0 ? `，失败 ${report.failures.length}` : ''),
     );
     await loadNews();
   });
@@ -172,8 +173,8 @@ async function buildDigest(): Promise<void> {
     const result = await api.buildDigest();
     note(
       result.delivered
-        ? `Digest built for ${result.digest?.digest_date ?? 'today'}.`
-        : `No digest: ${result.reason ?? 'nothing to say'}.`,
+        ? `已生成 ${result.digest?.digest_date ?? '今日'} 的简报。`
+        : `未生成简报：${result.reason ?? '没有可播报的内容'}。`,
     );
     await loadNews();
   });
@@ -187,10 +188,9 @@ async function proposeFromCandidate(candidate: DiscoveryCandidateView): Promise<
       repoUrl: 'https://github.com/acme/repo-audit-cli',
       version: 'synthetic-demo',
       license: 'Apache-2.0',
-      summary:
-        'A synthetic proposal raised from the demo news item: reads public repository metadata and reports license, release and dependency signals.',
+      summary: '由演示新闻条目生成的合成提案：读取公开仓库元数据，报告许可证、发布与依赖信号。',
       capabilities: ['public.repo.read.v1'],
-      effortEstimate: '1-2 days',
+      effortEstimate: '1-2 天',
       dimensions: {
         goal_fit: { score: 4, evidence: 'https://github.com/acme/repo-audit-cli#readme' },
         maintenance: { score: 3, evidence: 'commit:synthetic-demo' },
@@ -201,7 +201,7 @@ async function proposeFromCandidate(candidate: DiscoveryCandidateView): Promise<
         overlap: { score: 2, evidence: 'issue:synthetic-overlap-check' },
       },
     });
-    note(`Proposal created from “${candidate.title.slice(0, 48)}…”.`);
+    note(`已从「${candidate.title.slice(0, 48)}…」创建提案。`);
     await loadDiscovery();
   });
 }
@@ -210,10 +210,10 @@ async function decide(proposal: ProjectProposalView, approve: boolean): Promise<
   await guard(async () => {
     if (approve) {
       const result = await api.approveDiscoveryProposal(proposal.proposal_id);
-      note(`Approved — handed to the region-creator as ${String(result.handoff['kind'])}.`);
+      note(`已批准——已作为 ${String(result.handoff['kind'])} 交给区域创建器。`);
     } else {
       await api.rejectDiscoveryProposal(proposal.proposal_id);
-      note('Proposal rejected.');
+      note('提案已拒绝。');
     }
     await loadDiscovery();
   });
@@ -222,25 +222,25 @@ async function decide(proposal: ProjectProposalView, approve: boolean): Promise<
 async function raiseOptimization(): Promise<void> {
   const sample = openFeedback.value[0];
   if (sample === undefined) {
-    error.value = 'File a problem on a task first — a proposal needs a failing sample.';
+    error.value = '请先在某个任务上提交问题反馈——提案需要一个失败样本。';
     return;
   }
   await guard(async () => {
     await api.proposeOptimization({
       area: 'verifier',
-      title: 'Require a source citation for numeric claims',
+      title: '数值结论必须给出引用来源',
       rootCause: 'verification_missing',
-      summary: `Raised from user feedback on task ${sample.task_id.slice(0, 8)}: ${sample.note}`,
+      summary: `来自任务 ${sample.task_id.slice(0, 8)} 的用户反馈：${sample.note}`,
       sampleTaskIds: [sample.task_id],
-      proposedChange: { verifier: 'reject numeric claims without a source citation' },
+      proposedChange: { verifier: '没有来源引用的数值结论一律拒绝' },
       regressionTest: {
         name: 'verifier/unsourced-number',
-        description: 'replays the sample and expects a failed verification before the change',
+        description: '回放该样本，并期望在改动前核验失败',
         sample_task_ids: [sample.task_id],
       },
-      rollback: { steps: ['restore the previous verifier'], verified_by: 'user:operator' },
+      rollback: { steps: ['恢复上一版核验器'], verified_by: 'user:operator' },
     });
-    note('Optimisation proposed from the newest feedback sample.');
+    note('已根据最新反馈样本提出优化提案。');
     await loadReview();
   });
 }
@@ -253,8 +253,8 @@ async function advance(
     if (step === 'approve') await api.approveOptimization(proposal.proposal_id);
     else if (step === 'canary') await api.canaryOptimization(proposal.proposal_id, 100);
     else if (step === 'apply') await api.applyOptimization(proposal.proposal_id);
-    else await api.rollbackOptimization(proposal.proposal_id, 'rolled back from the review panel');
-    note(`${proposal.title}: ${step} done.`);
+    else await api.rollbackOptimization(proposal.proposal_id, '从审核面板回滚');
+    note(`${proposal.title}：${label(step)} 已完成。`);
     await loadReview();
   });
 }
@@ -275,13 +275,12 @@ watch(
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>Work</h2>
+        <h2>工作</h2>
         <p class="dim" style="font-size: 12px">
-          News, project discovery, review and the domain regions. Each region can only do what its
-          capability list allows.
+          新闻、项目发现、审核与领域区域。每个区域只能做它的能力清单允许的事情。
         </p>
       </div>
-      <button class="ghost" @click="worldStore.toggleWork()">Close</button>
+      <button class="ghost" @click="worldStore.toggleWork()">关闭</button>
     </header>
 
     <div class="tabs" role="tablist">
@@ -291,7 +290,7 @@ watch(
         :class="{ on: tab === 'news' }"
         @click="tab = 'news'"
       >
-        News
+        新闻
       </button>
       <button
         role="tab"
@@ -299,7 +298,7 @@ watch(
         :class="{ on: tab === 'discovery' }"
         @click="tab = 'discovery'"
       >
-        Discovery
+        发现
       </button>
       <button
         role="tab"
@@ -307,7 +306,7 @@ watch(
         :class="{ on: tab === 'review' }"
         @click="tab = 'review'"
       >
-        Review
+        审核
       </button>
       <button
         role="tab"
@@ -315,7 +314,7 @@ watch(
         :class="{ on: tab === 'domains' }"
         @click="tab = 'domains'"
       >
-        Domains
+        领域
       </button>
     </div>
 
@@ -323,19 +322,18 @@ watch(
     <section v-if="tab === 'news'" class="stack">
       <div class="actions">
         <button v-if="sources.length === 0" class="primary" :disabled="busy" @click="addDemoSource">
-          Add demo source
+          添加演示源
         </button>
         <button class="primary" :disabled="busy || sources.length === 0" @click="fetchNow">
-          Fetch now
+          立即抓取
         </button>
         <button class="primary" :disabled="busy || sources.length === 0" @click="buildDigest">
-          Build today's digest
+          生成今日简报
         </button>
       </div>
 
       <p v-if="sources.length === 0" class="dim empty">
-        No sources yet. The demo source is synthetic — its name says so, and its links point at
-        example.invalid.
+        还没有新闻源。演示源是合成的——名字里写明了，链接指向 example.invalid。
       </p>
       <ul v-else class="rows">
         <li v-for="source in sources" :key="source.id" class="row">
@@ -343,36 +341,34 @@ watch(
             <span class="row-title">{{ source.name }}</span>
             <span class="faint row-sub mono">
               {{ source.url }} · {{ source.timezone }} ·
-              {{ source.lastFetchedAt ? `last ${time(source.lastFetchedAt)}` : 'never fetched' }}
+              {{ source.lastFetchedAt ? `上次抓取 ${time(source.lastFetchedAt)}` : '尚未抓取' }}
             </span>
           </div>
           <span class="chip" :class="source.active ? 'ok' : 'bad'">
-            {{ source.active ? 'active' : 'paused' }}
+            {{ source.active ? '启用' : '暂停' }}
           </span>
         </li>
       </ul>
 
       <div v-if="digest" class="card inner">
-        <h3 class="section-title">Digest {{ digest.digest_date }} · {{ digest.timezone }}</h3>
+        <h3 class="section-title">简报 {{ digest.digest_date }} · {{ digest.timezone }}</h3>
 
-        <h4 class="sub">Facts</h4>
-        <p v-if="digest.facts.length === 0" class="dim small">No facts in this digest.</p>
+        <h4 class="sub">事实</h4>
+        <p v-if="digest.facts.length === 0" class="dim small">本期简报没有事实类条目。</p>
         <ul v-else class="entries">
           <li v-for="entry in digest.facts" :key="entry.url">
             <a :href="entry.url" target="_blank" rel="noreferrer">{{ entry.title }}</a>
             <span class="faint small">
               — {{ entry.source
               }}<span v-if="entry.also_reported_by.length"
-                >, also {{ entry.also_reported_by.join(', ') }}</span
+                >，另见 {{ entry.also_reported_by.join('、') }}</span
               >
             </span>
           </li>
         </ul>
 
-        <h4 class="sub">Opinion and analysis</h4>
-        <p v-if="digest.opinions.length === 0" class="dim small">
-          No opinion pieces in this digest.
-        </p>
+        <h4 class="sub">观点与分析</h4>
+        <p v-if="digest.opinions.length === 0" class="dim small">本期简报没有观点类条目。</p>
         <ul v-else class="entries">
           <li v-for="entry in digest.opinions" :key="entry.url">
             <a :href="entry.url" target="_blank" rel="noreferrer">{{ entry.title }}</a>
@@ -380,36 +376,35 @@ watch(
           </li>
         </ul>
       </div>
-      <p v-else class="dim empty">No digest yet for this tenant.</p>
+      <p v-else class="dim empty">当前租户还没有简报。</p>
     </section>
 
     <!-- ----------------------------------------------------------- discovery -->
     <section v-else-if="tab === 'discovery'" class="stack">
-      <h3 class="section-title">Candidates raised by news</h3>
+      <h3 class="section-title">新闻引出的候选项</h3>
       <p v-if="candidates.length === 0" class="dim empty">
-        Nothing raised. Run a news cycle first; a candidate still needs repository evidence before
-        it can become a proposal.
+        还没有候选项。先跑一轮新闻抓取；候选项在成为提案前仍然需要仓库证据。
       </p>
       <ul v-else class="rows">
         <li v-for="candidate in candidates" :key="candidate.news_item_id" class="row">
           <div class="row-main">
             <span class="row-title">{{ candidate.title }}</span>
-            <span class="faint row-sub">{{ candidate.source }} · needs repository evidence</span>
+            <span class="faint row-sub">{{ candidate.source }} · 需要仓库证据</span>
           </div>
           <button class="ghost" :disabled="busy" @click="proposeFromCandidate(candidate)">
-            Score a synthetic repo
+            为合成仓库打分
           </button>
         </li>
       </ul>
 
-      <h3 class="section-title">Proposals</h3>
-      <p v-if="proposals.length === 0" class="dim empty">No proposals yet.</p>
+      <h3 class="section-title">提案</h3>
+      <p v-if="proposals.length === 0" class="dim empty">还没有提案。</p>
       <article v-for="proposal in proposals" :key="proposal.proposal_id" class="card inner">
         <div class="line">
           <strong>{{ proposal.name }}</strong>
-          <span class="chip mono">score {{ proposal.score }}</span>
+          <span class="chip mono">得分 {{ proposal.score }}</span>
           <span class="chip" :class="proposal.status === 'proposed' ? '' : 'ok'">{{
-            proposal.status
+            label(proposal.status)
           }}</span>
         </div>
         <a :href="proposal.repo_url" target="_blank" rel="noreferrer" class="link mono">
@@ -418,19 +413,17 @@ watch(
         <p class="small">{{ proposal.summary }}</p>
         <ul class="dims">
           <li v-for="dim in proposal.breakdown" :key="dim.key">
-            <span class="faint">{{ dim.label }}</span>
+            <span class="faint">{{ label(dim.key) }}</span>
             <span class="mono">{{ dim.score }}/5 · +{{ dim.points }}</span>
           </li>
         </ul>
         <div v-if="proposal.status === 'proposed'" class="actions">
           <button class="primary" :disabled="busy" @click="decide(proposal, true)">
-            Approve for creation
+            批准进入创建
           </button>
-          <button class="ghost" :disabled="busy" @click="decide(proposal, false)">Reject</button>
+          <button class="ghost" :disabled="busy" @click="decide(proposal, false)">拒绝</button>
         </div>
-        <p v-else class="faint small">
-          Approval hands the idea to the region-creator; it does not install anything here.
-        </p>
+        <p v-else class="faint small">批准只是把这个想法交给区域创建器，不会在这里安装任何东西。</p>
       </article>
     </section>
 
@@ -438,48 +431,48 @@ watch(
     <section v-else-if="tab === 'review'" class="stack">
       <div v-if="metrics" class="facts card inner">
         <div class="fact">
-          <span class="k">Tasks</span><span class="v mono">{{ metrics.tasks.total }}</span>
+          <span class="k">任务数</span><span class="v mono">{{ metrics.tasks.total }}</span>
         </div>
         <div class="fact">
-          <span class="k">Succeeded</span><span class="v mono">{{ metrics.tasks.succeeded }}</span>
+          <span class="k">成功</span><span class="v mono">{{ metrics.tasks.succeeded }}</span>
         </div>
         <div class="fact">
-          <span class="k">Failed</span><span class="v mono">{{ metrics.tasks.failed }}</span>
+          <span class="k">失败</span><span class="v mono">{{ metrics.tasks.failed }}</span>
         </div>
         <div class="fact">
-          <span class="k">Unknown</span
+          <span class="k">结果未知</span
           ><span class="v mono">{{ metrics.tasks.result_unknown }}</span>
         </div>
         <div class="fact">
-          <span class="k">Failure rate</span><span class="v mono">{{ metrics.failure_rate }}%</span>
+          <span class="k">失败率</span><span class="v mono">{{ metrics.failure_rate }}%</span>
         </div>
         <div class="fact">
-          <span class="k">Retries</span><span class="v mono">{{ metrics.retries }}</span>
+          <span class="k">重试次数</span><span class="v mono">{{ metrics.retries }}</span>
         </div>
         <div class="fact">
-          <span class="k">Spent (minor)</span
+          <span class="k">模型花费（分）</span
           ><span class="v mono">{{ metrics.spent_model_minor }}</span>
         </div>
         <div class="fact">
-          <span class="k">Lease waits</span
-          ><span class="v mono">{{ metrics.lease_conflicts }}</span>
+          <span class="k">租约等待</span><span class="v mono">{{ metrics.lease_conflicts }}</span>
         </div>
       </div>
 
-      <h3 class="section-title">User feedback</h3>
+      <h3 class="section-title">用户反馈</h3>
       <p v-if="feedback.length === 0" class="dim empty">
-        No feedback yet. Open a task from the timeline and report a problem there.
+        还没有反馈。从时间线打开一个任务，在下面提交问题。
       </p>
       <ul v-else class="rows">
         <li v-for="item in feedback" :key="item.feedback_id" class="row">
           <div class="row-main">
             <span class="row-title">{{ item.note }}</span>
             <span class="faint row-sub mono">
-              {{ item.kind }} · task {{ item.task_id.slice(0, 8) }} · {{ time(item.created_at) }}
+              {{ label(item.kind) }} · 任务 {{ item.task_id.slice(0, 8) }} ·
+              {{ time(item.created_at) }}
             </span>
           </div>
           <span class="chip" :class="item.proposal_id ? 'ok' : ''">
-            {{ item.proposal_id ? 'linked' : 'open' }}
+            {{ item.proposal_id ? '已关联提案' : '待处理' }}
           </span>
         </li>
       </ul>
@@ -490,23 +483,23 @@ watch(
           :disabled="busy || openFeedback.length === 0"
           @click="raiseOptimization"
         >
-          Propose from newest feedback
+          根据最新反馈提出优化
         </button>
       </div>
 
-      <h3 class="section-title">Optimisation proposals</h3>
-      <p v-if="optimizations.length === 0" class="dim empty">No proposals yet.</p>
+      <h3 class="section-title">优化提案</h3>
+      <p v-if="optimizations.length === 0" class="dim empty">还没有优化提案。</p>
       <article v-for="proposal in optimizations" :key="proposal.proposal_id" class="card inner">
         <div class="line">
           <strong>{{ proposal.title }}</strong>
-          <span class="chip mono">{{ proposal.area }}</span>
-          <span class="chip">{{ proposal.status }} · {{ proposal.canary_percent }}%</span>
+          <span class="chip mono">{{ label(proposal.area) }}</span>
+          <span class="chip">{{ label(proposal.status) }} · {{ proposal.canary_percent }}%</span>
         </div>
         <p class="small">{{ proposal.summary }}</p>
         <p class="faint small mono">
-          root cause: {{ proposal.root_cause }} · test: {{ proposal.regression_test.name }}
+          根因：{{ label(proposal.root_cause) }} · 回归测试：{{ proposal.regression_test.name }}
         </p>
-        <p class="faint small">rollback: {{ proposal.rollback.steps.join(' → ') }}</p>
+        <p class="faint small">回滚：{{ proposal.rollback.steps.join(' → ') }}</p>
         <div class="actions">
           <button
             v-if="proposal.status === 'proposed'"
@@ -514,7 +507,7 @@ watch(
             :disabled="busy"
             @click="advance(proposal, 'approve')"
           >
-            Approve
+            批准
           </button>
           <button
             v-if="proposal.status === 'approved'"
@@ -522,7 +515,7 @@ watch(
             :disabled="busy"
             @click="advance(proposal, 'canary')"
           >
-            Canary 100%
+            灰度 100%
           </button>
           <button
             v-if="proposal.status === 'canary'"
@@ -530,7 +523,7 @@ watch(
             :disabled="busy"
             @click="advance(proposal, 'apply')"
           >
-            Apply
+            应用
           </button>
           <button
             v-if="['approved', 'canary', 'applied'].includes(proposal.status)"
@@ -538,7 +531,7 @@ watch(
             :disabled="busy"
             @click="advance(proposal, 'rollback')"
           >
-            Roll back
+            回滚
           </button>
         </div>
       </article>
@@ -548,29 +541,26 @@ watch(
     <section v-else class="stack">
       <article class="card inner">
         <div class="line">
-          <strong>Quant · backtest only</strong>
+          <strong>量化 · 仅回测</strong>
           <span class="chip mono">quant.backtest.run.v1</span>
         </div>
         <p class="faint small">
-          The price series is derived from the dataset version, so the same data and parameters must
-          produce the same hash. Live trading is refused by name.
+          价格序列由数据集版本推导，所以同样的数据和参数必须产生同样的哈希。实盘交易按名称直接拒绝。
         </p>
         <div class="actions">
-          <button class="primary small" :disabled="busy" @click="runQuant">
-            Run backtest twice
-          </button>
+          <button class="primary small" :disabled="busy" @click="runQuant">连跑两次回测</button>
         </div>
         <div v-if="quant" class="report" :class="quant.reproducible ? 'passed' : 'failed'">
           <div class="fact">
-            <span class="k">Reproducible</span>
-            <span class="v">{{ quant.reproducible ? 'yes' : 'no' }}</span>
+            <span class="k">可复现</span>
+            <span class="v">{{ quant.reproducible ? '是' : '否' }}</span>
           </div>
           <div class="fact">
-            <span class="k">Hash</span>
+            <span class="k">哈希</span>
             <span class="v mono">{{ quant.hash.slice(0, 26) }}…</span>
           </div>
           <div class="fact">
-            <span class="k">Trades / equity</span>
+            <span class="k">交易数 / 净值</span>
             <span class="v mono">{{ quant.trades }} · {{ quant.equity }}</span>
           </div>
         </div>
@@ -578,25 +568,24 @@ watch(
 
       <article class="card inner">
         <div class="line">
-          <strong>Commerce · read-only by default</strong>
+          <strong>商业 · 默认只读</strong>
           <span class="chip mono">commerce.orders.update.v1</span>
         </div>
         <p class="faint small">
-          Reads are declared capabilities. A write needs explicit authorisation and a held lease, so
-          this button deliberately sends neither and must be refused.
+          读取是已声明能力。写入需要显式授权并持有租约，所以这个按钮故意两者都不带，必须被拒绝。
         </p>
         <div class="actions">
           <button class="primary small" :disabled="busy" @click="runCommerce">
-            Read three, attempt one write
+            读三次，尝试一次写入
           </button>
         </div>
         <div v-if="commerce" class="report failed">
           <div class="fact">
-            <span class="k">Reads answered</span>
+            <span class="k">读取应答</span>
             <span class="v mono">{{ commerce.ok }}/3</span>
           </div>
           <div class="fact">
-            <span class="k">Write</span>
+            <span class="k">写入</span>
             <span class="v mono">{{ commerce.write }}</span>
           </div>
         </div>
@@ -604,25 +593,22 @@ watch(
 
       <article class="card inner">
         <div class="line">
-          <strong>Media · isolated workspace</strong>
+          <strong>媒体 · 隔离工作区</strong>
           <span class="chip mono">media.render.run.v1</span>
         </div>
         <p class="faint small">
-          The renderer refuses any path outside its workspace, writes a manifest, then cleans up.
-          This build has no encoder — the manifest says so.
+          渲染器拒绝工作区之外的任何路径，写出清单后清理现场。这个版本没有编码器——清单里会注明。
         </p>
         <div class="actions">
-          <button class="primary small" :disabled="busy" @click="runMedia">
-            Render a synthetic job
-          </button>
+          <button class="primary small" :disabled="busy" @click="runMedia">渲染一个合成任务</button>
         </div>
         <div v-if="media" class="report" :class="media.kind === 'ok' ? 'passed' : 'failed'">
           <div class="fact">
-            <span class="k">Outcome</span>
+            <span class="k">结果</span>
             <span class="v mono">{{ media.kind }}</span>
           </div>
           <div class="fact">
-            <span class="k">Manifest hash</span>
+            <span class="k">清单哈希</span>
             <span class="v mono">{{ media.detail.slice(0, 26) }}…</span>
           </div>
         </div>

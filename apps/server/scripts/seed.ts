@@ -65,9 +65,9 @@ async function main(): Promise<void> {
 
   // --- regions --------------------------------------------------------------
   const regionSpecs = [
-    { slug: 'coding-primary', name: 'Coding Workspace', kind: 'service', health: 'healthy' },
-    { slug: 'server-prod', name: 'Server Room', kind: 'service', health: 'healthy' },
-    { slug: 'phone-main', name: 'Phone Bridge', kind: 'device', health: 'degraded' },
+    { slug: 'coding-primary', name: '编码工作区', kind: 'service', health: 'healthy' },
+    { slug: 'server-prod', name: '服务机房', kind: 'service', health: 'healthy' },
+    { slug: 'phone-main', name: '手机桥接', kind: 'device', health: 'degraded' },
   ] as const;
 
   const existingRegions = await db.select().from(tables.regions);
@@ -98,18 +98,18 @@ async function main(): Promise<void> {
 
   // --- agents ---------------------------------------------------------------
   const agentSpecs = [
-    { slug: 'worker-coding', name: 'Coder', role: 'worker', status: 'executing', region: 0 },
+    { slug: 'worker-coding', name: '编码助手', role: 'worker', status: 'executing', region: 0 },
     {
       slug: 'worker-server',
-      name: 'Server Keeper',
+      name: '运维值守',
       role: 'worker',
       status: 'reasoning',
       region: 1,
     },
-    { slug: 'observer-watch', name: 'Watcher', role: 'observer', status: 'idle', region: 2 },
+    { slug: 'observer-watch', name: '观察员', role: 'observer', status: 'idle', region: 2 },
     {
       slug: 'manager-general',
-      name: 'Steward',
+      name: '管家',
       role: 'general_manager',
       status: 'sleeping',
       region: null,
@@ -164,7 +164,7 @@ async function main(): Promise<void> {
       currentRegionId: spec.region === null ? null : regionIds[spec.region]!,
       lastHeartbeatAt: new Date(),
       lastProgressAt: spec.status === 'executing' ? new Date() : new Date(Date.now() - 6 * 60_000),
-      currentStep: spec.status === 'executing' ? 'running the test suite' : null,
+      currentStep: spec.status === 'executing' ? '正在运行测试套件' : null,
     });
     instanceIds.push(id);
   }
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
   // --- a task with a timeline and a presence session ------------------------
   const tasks = await db.select().from(tables.tasks);
   let task = tasks.find(
-    (row) => row.tenantId === tenantId && row.title.startsWith('Add a health endpoint'),
+    (row) => row.tenantId === tenantId && row.title.startsWith('新增健康检查端点'),
   );
 
   if (task === undefined) {
@@ -180,8 +180,8 @@ async function main(): Promise<void> {
     await db.insert(tables.tasks).values({
       id: taskId,
       tenantId,
-      title: 'Add a health endpoint and a test',
-      goal: 'Introduce GET /health returning build info, with a unit test.',
+      title: '新增健康检查端点与测试',
+      goal: '新增 GET /health 返回构建信息，并补一个单元测试。',
       createdBy: owner.id,
       spec: {},
       status: 'running',
@@ -227,7 +227,7 @@ async function main(): Promise<void> {
   // --- a finished task, so the review region has something to measure --------
   const finishedRows = await db.select().from(tables.tasks);
   const finished = finishedRows.find(
-    (row) => row.tenantId === tenantId && row.title.startsWith('Audit the release notes'),
+    (row) => row.tenantId === tenantId && row.title.startsWith('核对发布说明'),
   );
 
   if (finished === undefined) {
@@ -235,8 +235,8 @@ async function main(): Promise<void> {
     await db.insert(tables.tasks).values({
       id: finishedId,
       tenantId,
-      title: 'Audit the release notes',
-      goal: 'Check every figure in the release notes against its source.',
+      title: '核对发布说明',
+      goal: '逐项核对发布说明中的数字与来源。',
       createdBy: owner.id,
       spec: {},
       status: 'failed',
@@ -393,7 +393,7 @@ async function main(): Promise<void> {
       capabilityName: 'server.service.restart.v1',
       risk: 'R3',
       proposalHash: 'sha256:dev-preview-hash',
-      preview: { unit: 'nginx', window: 'maintenance', impact: 'brief 502s' },
+      preview: { unit: 'nginx', window: '维护窗口', impact: '约 502 毫秒的短暂中断' },
       policyVersion: 1,
       status: 'awaiting_user',
       requestedBy: 'agent:worker-server',
@@ -412,7 +412,7 @@ async function main(): Promise<void> {
         taskId: task.id,
         sessionId: null,
         kind: 'query',
-        body: { text: 'How is the test run going?', from: owner.id },
+        body: { text: '测试跑得怎么样了？', from: owner.id },
         claimedAt: new Date(),
       },
       {
@@ -422,7 +422,7 @@ async function main(): Promise<void> {
         taskId: task.id,
         sessionId: null,
         kind: 'suggestion',
-        body: { text: 'Also assert the response has a build field.', from: owner.id },
+        body: { text: '再断言响应里有 build 字段。', from: owner.id },
         claimedAt: null,
       },
     ]);

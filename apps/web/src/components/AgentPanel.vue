@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiFailure, api, type AgentDetail } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const props = defineProps<{ agentId: string }>();
@@ -37,7 +38,8 @@ async function load(): Promise<void> {
   try {
     detail.value = await api.agent(props.agentId);
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'could not load this agent';
+    error.value =
+      err instanceof ApiFailure ? humanError(err, '无法加载该智能体') : '无法加载该智能体';
   }
 }
 
@@ -53,12 +55,12 @@ async function send(): Promise<void> {
     // Say what actually happens to the message; it is queued until the agent's next safe step.
     notice.value =
       result.kind === 'control'
-        ? 'Control message queued — the control plane handles it immediately.'
-        : `Message classified as “${result.kind.replace('_', ' ')}” and queued for the next safe step.`;
+        ? '控制指令已入队——控制面会立即处理。'
+        : `消息已归类为「${label(result.kind)}」，将在智能体下一个安全步骤处理。`;
     await load();
     await worldStore.refresh();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'message was not accepted';
+    error.value = err instanceof ApiFailure ? humanError(err, '消息未被接受') : '消息未被接受';
   } finally {
     sending.value = false;
   }
@@ -73,47 +75,47 @@ watch(() => state.view?.as_of_sequence, load);
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>{{ summary?.display_name ?? detail?.agent.display_name ?? 'Agent' }}</h2>
+        <h2>{{ summary?.display_name ?? detail?.agent.display_name ?? '智能体' }}</h2>
         <p class="dim mono" style="font-size: 11px">
-          {{ summary?.role ?? detail?.agent.role }} · {{ props.agentId.slice(0, 8) }}
+          {{ label(summary?.role ?? detail?.agent.role) }} · {{ props.agentId.slice(0, 8) }}
         </p>
       </div>
       <span v-if="summary" class="chip" :class="`a-${summary.activity}`">
-        <span class="dot activity-dot"></span>{{ summary.activity }}
+        <span class="dot activity-dot"></span>{{ label(summary.activity) }}
       </span>
     </header>
 
     <section v-if="summary" class="facts">
       <div class="fact">
-        <span class="k">Location</span>
-        <span class="v">{{ regionName ?? 'not in a region' }}</span>
+        <span class="k">所在区域</span>
+        <span class="v">{{ regionName ?? '不在任何区域' }}</span>
       </div>
       <div class="fact">
-        <span class="k">Task</span>
+        <span class="k">任务</span>
         <button v-if="summary.task_id" class="link" @click="worldStore.selectTask(summary.task_id)">
           {{ summary.task_title ?? summary.task_id.slice(0, 8) }}
         </button>
-        <span v-else class="v dim">none</span>
+        <span v-else class="v dim">无</span>
       </div>
       <div class="fact">
-        <span class="k">Step</span>
+        <span class="k">当前步骤</span>
         <span class="v">{{ summary.current_step ?? '—' }}</span>
       </div>
       <div class="fact">
-        <span class="k">Last progress</span>
+        <span class="k">最近进展</span>
         <span class="v mono">{{
           summary.last_progress_at ? new Date(summary.last_progress_at).toLocaleTimeString() : '—'
         }}</span>
       </div>
       <p v-if="summary.possibly_stalled" class="stalled" role="status">
-        Possibly stalled: no progress for a while. The agent may be waiting on a slow tool.
+        可能已停滞：已有一段时间没有进展。它可能卡在某个慢工具上。
       </p>
     </section>
 
     <section class="chat">
-      <h3 class="section-title">Conversation</h3>
+      <h3 class="section-title">对话</h3>
       <div v-if="(detail?.messages.length ?? 0) === 0" class="dim empty">
-        No messages yet. Anything you send is classified and queued.
+        还没有消息。你发送的内容会先归类，再排队给智能体。
       </div>
       <ul class="messages">
         <li
@@ -123,30 +125,30 @@ watch(() => state.view?.as_of_sequence, load);
           :class="message.kind"
         >
           <div class="message-head">
-            <span class="kind">{{ message.kind.replace('_', ' ') }}</span>
+            <span class="kind">{{ label(message.kind) }}</span>
             <span class="faint mono" style="font-size: 10.5px">
               {{ new Date(message.created_at).toLocaleTimeString() }}
             </span>
           </div>
-          <p class="text">{{ message.body.text ?? '(no text)' }}</p>
+          <p class="text">{{ message.body.text ?? '（无文本）' }}</p>
         </li>
       </ul>
     </section>
 
     <section class="composer">
-      <label for="msg" class="section-title">Message this agent</label>
+      <label for="msg" class="section-title">给智能体发消息</label>
       <textarea
         id="msg"
         v-model="draft"
         rows="3"
-        placeholder="Ask for status, suggest a change, or give a new task…"
+        placeholder="询问状态、提出修改建议，或交给它一个新任务…"
         @keydown.meta.enter="send"
         @keydown.ctrl.enter="send"
       ></textarea>
       <div class="composer-actions">
-        <span class="faint" style="font-size: 11px">Ctrl/⌘ + Enter to send</span>
+        <span class="faint" style="font-size: 11px">Ctrl/⌘ + Enter 发送</span>
         <button class="primary" :disabled="sending || draft.trim().length === 0" @click="send">
-          {{ sending ? 'Sending…' : 'Send' }}
+          {{ sending ? '发送中…' : '发送' }}
         </button>
       </div>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>

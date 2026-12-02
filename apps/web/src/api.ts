@@ -44,7 +44,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new ApiFailure(response.status, {
       code: 'INTERNAL',
-      message: 'the server returned an unreadable response',
+      message: '服务返回了无法解析的响应',
       retryable: false,
     });
   }
@@ -53,7 +53,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const envelope = body as { error?: ApiError };
     throw new ApiFailure(response.status, {
       code: envelope.error?.code ?? 'INTERNAL',
-      message: envelope.error?.message ?? 'request failed',
+      message: envelope.error?.message ?? '请求失败',
       retryable: envelope.error?.retryable ?? false,
       ...(envelope.error?.retry_after_ms === undefined
         ? {}

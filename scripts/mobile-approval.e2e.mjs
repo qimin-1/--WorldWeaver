@@ -10,7 +10,7 @@
  *   2. open the approval centre by tapping the counter chip;
  *   3. verify the preview is visible and the panel does not overflow the viewport;
  *   4. verify every button in the panel is a usable touch target (≥ 36×36 CSS px);
- *   5. tap "Approve exactly this" and wait until the server no longer lists that approval.
+ *   5. tap "批准此提案" and wait until the server no longer lists that approval.
  *
  * If the world has no approval waiting, the script asks the API to prepare a simulated high-risk
  * action first — the same route the safety lab uses — so the check is self-contained.
@@ -54,9 +54,9 @@ try {
   await username.waitFor({ state: 'visible', timeout: 15_000 });
   await username.fill(USERNAME);
   await page.locator('input[autocomplete="current-password"]').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Sign in' }).tap();
+  await page.getByRole('button', { name: '登录', exact: true }).tap();
 
-  const approvalsChip = page.getByRole('button', { name: /approvals/i });
+  const approvalsChip = page.getByRole('button', { name: /待审批/ });
   await approvalsChip.waitFor({ state: 'visible', timeout: 15_000 });
 
   // --- make sure something is waiting -------------------------------------
@@ -93,14 +93,14 @@ try {
 
   // --- open the panel by touch -------------------------------------------
   await approvalsChip.tap();
-  await page.getByRole('heading', { name: 'Approvals' }).waitFor({ state: 'visible' });
+  await page.getByRole('heading', { name: '审批中心' }).waitFor({ state: 'visible' });
   // The panel fetches on mount; wait for the row rather than reading the first render.
   await page.locator('.panel-body article.approval').first().waitFor({ state: 'visible' });
 
   const panel = page.locator('.panel-body');
   const panelText = await panel.innerText();
   assert.match(panelText, new RegExp(target.capability.replaceAll('.', '\\.')));
-  assert.ok(panelText.includes('proposal'), 'the proposal hash must be shown before deciding');
+  assert.ok(panelText.includes('提案'), 'the proposal hash must be shown before deciding');
 
   // No horizontal overflow at 390 px: a phone user must not have to pan to reach the buttons.
   const overflow = await page.evaluate(() => ({
@@ -130,7 +130,7 @@ try {
   await page.screenshot({ path: SCREENSHOT, fullPage: false });
 
   // --- approve by touch ---------------------------------------------------
-  await page.getByRole('button', { name: 'Approve exactly this' }).first().tap();
+  await page.getByRole('button', { name: '批准此提案' }).first().tap();
 
   await page.waitForFunction(
     async (approvalId) => {

@@ -40,12 +40,12 @@ try {
   await page.locator('input[autocomplete="username"]').waitFor({ state: 'visible' });
   await page.locator('input[autocomplete="username"]').fill(USERNAME);
   await page.locator('input[autocomplete="current-password"]').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: '登录', exact: true }).click();
 
-  await page.getByRole('button', { name: /approvals/i }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: /待审批/ }).waitFor({ state: 'visible' });
 
   // --- list view -----------------------------------------------------------
-  await page.getByRole('button', { name: 'List view' }).click();
+  await page.getByRole('button', { name: '列表视角' }).click();
   const agentRows = page.locator('.list .row.agent');
   await agentRows.first().waitFor({ state: 'visible', timeout: 15_000 });
   const rowCount = await agentRows.count();
@@ -62,18 +62,17 @@ try {
 
   const panelText = await panel.innerText();
   assert.ok(panelText.includes(rowText.split('·')[0].trim()), 'the panel must name the agent');
-  const lower = panelText.toLowerCase();
-  for (const label of ['location', 'task', 'step', 'last progress']) {
-    assert.ok(lower.includes(label), `the panel must show ${label}`);
+  for (const label of ['所在区域', '任务', '当前步骤', '最近进展']) {
+    assert.ok(panelText.includes(label), `the panel must show ${label}`);
   }
 
   // --- chat ----------------------------------------------------------------
-  const message = `status check ${Date.now()}`;
+  const message = `状态检查 ${Date.now()}`;
   const composer = page.locator('textarea#msg');
   await composer.fill(message);
-  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await page.getByText(/Message classified as/).waitFor({ state: 'visible', timeout: 15_000 });
+  await page.getByText(/消息已归类为/).waitFor({ state: 'visible', timeout: 15_000 });
   await page.locator('.messages .text', { hasText: message }).first().waitFor({ state: 'visible' });
 
   await mkdir(dirname(SCREENSHOT), { recursive: true });

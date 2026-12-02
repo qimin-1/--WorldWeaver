@@ -12,9 +12,18 @@
 import { onMounted, ref } from 'vue';
 
 import { ApiFailure, api, type AuthorisationView, type DeviceView } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 
 const SOURCES = ['notifications', 'battery', 'app_list', 'location', 'files', 'clipboard'] as const;
+const SOURCE_LABELS: Readonly<Record<string, string>> = {
+  notifications: '通知',
+  battery: '电池',
+  app_list: '应用列表',
+  location: '位置',
+  files: '文件',
+  clipboard: '剪贴板',
+};
 
 const devices = ref<DeviceView[]>([]);
 const grants = ref<Record<string, AuthorisationView[]>>({});
@@ -29,7 +38,7 @@ async function guard(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'the action failed';
+    error.value = err instanceof ApiFailure ? humanError(err, '操作失败') : '操作失败';
   } finally {
     busy.value = false;
   }
@@ -52,7 +61,7 @@ async function register(): Promise<void> {
       channel: 'app',
       appVersion: '0.3.2',
     });
-    notice.value = 'Registered demo-phone (no physical device is attached).';
+    notice.value = '已注册演示手机（没有连接真实设备）。';
     await load();
   });
 }
@@ -60,7 +69,7 @@ async function register(): Promise<void> {
 async function toggle(device: DeviceView, source: string, granted: boolean): Promise<void> {
   await guard(async () => {
     await api.setDeviceAuthorisation(device.device_id, source, granted);
-    notice.value = `${source} ${granted ? 'granted' : 'revoked'} for ${device.name}.`;
+    notice.value = `${device.name} 的「${SOURCE_LABELS[source] ?? source}」已${granted ? '授权' : '撤销'}。`;
     await load();
   });
 }
@@ -68,7 +77,7 @@ async function toggle(device: DeviceView, source: string, granted: boolean): Pro
 async function setHealth(device: DeviceView, channel: 'app' | 'adb', state: string): Promise<void> {
   await guard(async () => {
     await api.reportDeviceHealth(device.device_id, channel, state);
-    notice.value = `${device.name} ${channel} health → ${state}.`;
+    notice.value = `${device.name} 的 ${channel === 'app' ? '应用' : 'ADB'} 健康状态 → ${label(state)}。`;
     await load();
   });
 }
@@ -76,7 +85,7 @@ async function setHealth(device: DeviceView, channel: 'app' | 'adb', state: stri
 async function collect(device: DeviceView, source: string): Promise<void> {
   await guard(async () => {
     const result = await api.collectDevice(device.device_id, source);
-    notice.value = `${source}: ${result.outcome}${result.simulated ? ' (simulated payload)' : ''}.`;
+    notice.value = `${SOURCE_LABELS[source] ?? source}：${label(result.outcome)}${result.simulated ? '（模拟数据）' : ''}。`;
   });
 }
 
@@ -91,45 +100,43 @@ onMounted(() => void guard(load));
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>Devices</h2>
+        <h2>设备</h2>
         <p class="dim" style="font-size: 12px">
-          Each source is authorised on its own, and the app and ADB channels report health
-          separately.
+          每个数据源单独授权；应用通道和 ADB 通道分别上报健康状态。
         </p>
       </div>
-      <button class="ghost" @click="worldStore.toggleDevices()">Close</button>
+      <button class="ghost" @click="worldStore.toggleDevices()">关闭</button>
     </header>
 
     <div class="actions">
-      <button class="primary" :disabled="busy" @click="register">Register demo phone</button>
+      <button class="primary" :disabled="busy" @click="register">注册演示手机</button>
     </div>
 
     <p v-if="devices.length === 0" class="dim empty">
-      No devices. Registration is safe here: collection uses the simulated connector, so no phone is
-      contacted and every payload says so.
+      还没有设备。在这里注册是安全的：采集使用模拟连接器，不会联系任何手机，每份数据都会注明是模拟的。
     </p>
 
     <article v-for="device in devices" :key="device.device_id" class="card inner">
       <div class="line">
         <strong>{{ device.name }}</strong>
-        <span class="chip mono">{{ device.platform }} · {{ device.channel }}</span>
+        <span class="chip mono">{{ label(device.platform) }} · {{ label(device.channel) }}</span>
         <span class="chip" :class="device.status === 'active' ? 'ok' : 'bad'">{{
-          device.status
+          label(device.status)
         }}</span>
       </div>
 
       <div class="health">
-        <span class="chip">app: {{ device.app_health }}</span>
-        <span class="chip">adb: {{ device.adb_health }}</span>
+        <span class="chip">应用：{{ label(device.app_health) }}</span>
+        <span class="chip">ADB：{{ label(device.adb_health) }}</span>
         <button class="ghost small" :disabled="busy" @click="setHealth(device, 'app', 'healthy')">
-          app healthy
+          应用健康
         </button>
         <button class="ghost small" :disabled="busy" @click="setHealth(device, 'adb', 'offline')">
-          adb offline
+          ADB 离线
         </button>
       </div>
 
-      <h4 class="section-title">Data sources</h4>
+      <h4 class="section-title">数据源</h4>
       <div class="sources">
         <label v-for="source in SOURCES" :key="source" class="source">
           <input
@@ -138,7 +145,7 @@ onMounted(() => void guard(load));
             :disabled="busy"
             @change="toggle(device, source, ($event.target as HTMLInputElement).checked)"
           />
-          <span>{{ source }}</span>
+          <span>{{ SOURCE_LABELS[source] ?? source }}</span>
         </label>
       </div>
 
@@ -148,14 +155,14 @@ onMounted(() => void guard(load));
           :disabled="busy || !grantedFor(device.device_id, 'battery')"
           @click="collect(device, 'battery')"
         >
-          Collect battery
+          采集电池
         </button>
         <button
           class="primary small"
           :disabled="busy || !grantedFor(device.device_id, 'notifications')"
           @click="collect(device, 'notifications')"
         >
-          Collect notifications
+          采集通知
         </button>
       </div>
     </article>

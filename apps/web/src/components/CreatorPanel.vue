@@ -20,6 +20,7 @@ import {
   type SandboxReport,
   type SimilarityHit,
 } from '../api.js';
+import { humanError, label } from '../labels.js';
 import { worldStore } from '../store.js';
 import UiSpecView from './UiSpecView.vue';
 
@@ -43,12 +44,11 @@ function demoBlueprint(): Record<string, unknown> {
   const suffix = Date.now().toString(36).slice(-5);
   return {
     slug: `demo-feed-${suffix}`,
-    title: 'Demo feed region',
-    purpose:
-      'Shows a synthetic feed region so the creation pipeline can be exercised without touching core code.',
+    title: '演示信息流区域',
+    purpose: '展示一个合成的信息流区域，用来走通创建流水线，不需要改动核心代码。',
     regionKind: 'information',
-    providerCandidates: [{ name: 'demo', source: 'server-side fixture adapter', license: 'MIT' }],
-    dataInputs: ['synthetic fixture items'],
+    providerCandidates: [{ name: 'demo', source: '服务端固定适配器', license: 'MIT' }],
+    dataInputs: ['合成固定数据'],
     capabilities: ['demo.items.read.v1'],
     roles: ['observer'],
     memoryScopes: ['region:demo'],
@@ -57,19 +57,19 @@ function demoBlueprint(): Record<string, unknown> {
     budget: { modelMinorPerDay: 0 },
     events: ['region.created'],
     uiSpec: {
-      title: 'Demo feed',
+      title: '演示信息流',
       nodes: [
-        { kind: 'heading', text: 'Synthetic feed', level: 1 },
-        { kind: 'text', text: 'Rendered from a declarative spec by the host application.' },
-        { kind: 'stat', label: 'Items', value: '3' },
-        { kind: 'badge', label: 'sandbox', tone: 'warn' },
+        { kind: 'heading', text: '合成信息流', level: 1 },
+        { kind: 'text', text: '由宿主应用按声明式规范渲染。' },
+        { kind: 'stat', label: '条目', value: '3' },
+        { kind: 'badge', label: '沙箱', tone: 'warn' },
         {
           kind: 'section',
-          title: 'Latest items',
+          title: '最新条目',
           children: [
-            { kind: 'list', items: ['first synthetic item', 'second synthetic item'] },
-            { kind: 'link', label: 'Source', href: 'https://example.invalid/source' },
-            { kind: 'button', label: 'Refresh', action: { kind: 'refresh' } },
+            { kind: 'list', items: ['第一条合成数据', '第二条合成数据'] },
+            { kind: 'link', label: '来源', href: 'https://example.invalid/source' },
+            { kind: 'button', label: '刷新', action: { kind: 'refresh' } },
           ],
         },
       ],
@@ -77,10 +77,10 @@ function demoBlueprint(): Record<string, unknown> {
     tests: ['contract:demo.items.read.v1'],
     rolloutPlan: { steps: ['canary', 'activate'] },
     exitPlan: {
-      steps: ['stop tasks', 'export fixtures'],
-      dataHandling: 'delete the fixture copies',
+      steps: ['停止任务', '导出固定数据'],
+      dataHandling: '删除固定数据副本',
     },
-    risks: ['synthetic data must not be mistaken for real news'],
+    risks: ['合成数据不能被误认为真实新闻'],
   };
 }
 
@@ -91,7 +91,7 @@ async function guard(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (err) {
-    error.value = err instanceof ApiFailure ? err.detail.message : 'the action failed';
+    error.value = err instanceof ApiFailure ? humanError(err, '操作失败') : '操作失败';
   } finally {
     busy.value = false;
   }
@@ -107,8 +107,8 @@ async function create(): Promise<void> {
     similar.value = result.similar;
     notice.value =
       result.similar.length > 0
-        ? `Created. ${result.similar.length} similar item(s) found — reusing one may be cheaper.`
-        : 'Created. Nothing similar exists yet.';
+        ? `已创建。发现 ${result.similar.length} 个相似条目——复用可能更省事。`
+        : '已创建。目前没有相似条目。';
     await load();
   });
 }
@@ -120,28 +120,28 @@ async function step(
   await guard(async () => {
     if (action === 'approve') {
       await api.approveBlueprint(blueprint.blueprint_id);
-      notice.value = 'Approved. The blueprint can now be packaged.';
+      notice.value = '已批准。蓝图现在可以打包了。';
     } else if (action === 'package') {
       const result = await api.packageBlueprint(blueprint.blueprint_id);
       packages.value[blueprint.blueprint_id] = result.package;
-      notice.value = `Packaged: ${result.package.digest.slice(0, 20)}…`;
+      notice.value = `已打包：${result.package.digest.slice(0, 20)}…`;
     } else if (action === 'sandbox') {
       const pkg = packages.value[blueprint.blueprint_id];
       if (pkg === undefined) {
-        error.value = 'Package it first.';
+        error.value = '请先打包。';
         return;
       }
       reports.value[pkg.package_id] = await api.runSandbox(pkg.package_id);
-      notice.value = `Sandbox ${reports.value[pkg.package_id]!.status}.`;
+      notice.value = `沙箱结果：${label(reports.value[pkg.package_id]!.status)}。`;
     } else if (action === 'canary') {
       await api.promoteBlueprint(blueprint.blueprint_id);
-      notice.value = 'In canary. Activate when you are satisfied.';
+      notice.value = '已进入灰度。满意后再激活。';
     } else if (action === 'activate') {
       await api.activateBlueprint(blueprint.blueprint_id);
-      notice.value = 'Active.';
+      notice.value = '已激活。';
     } else {
       await api.retireBlueprint(blueprint.blueprint_id);
-      notice.value = 'Retired, following its exit plan.';
+      notice.value = '已按退出计划退役。';
     }
     await load();
   });
@@ -166,21 +166,20 @@ onMounted(() => void guard(load));
   <div class="panel-body">
     <header class="head">
       <div>
-        <h2>Region creator</h2>
+        <h2>区域创建器</h2>
         <p class="dim" style="font-size: 12px">
-          Blueprint → approval → package → sandbox → canary → active. A new region is data plus an
-          adapter; nothing here changes the core.
+          蓝图 → 审批 → 打包 → 沙箱 → 灰度 → 激活。新区域是数据加适配器，这里不会改动核心。
         </p>
       </div>
-      <button class="ghost" @click="worldStore.toggleCreator()">Close</button>
+      <button class="ghost" @click="worldStore.toggleCreator()">关闭</button>
     </header>
 
     <div class="actions">
-      <button class="primary" :disabled="busy" @click="create">New demo blueprint</button>
+      <button class="primary" :disabled="busy" @click="create">新建演示蓝图</button>
     </div>
 
     <p v-if="blueprints.length === 0" class="dim empty">
-      No blueprints yet. The demo blueprint describes a synthetic feed region and is safe to create.
+      还没有蓝图。演示蓝图描述一个合成的信息流区域，创建它是安全的。
     </p>
 
     <ul v-else class="rows">
@@ -188,15 +187,15 @@ onMounted(() => void guard(load));
         <div class="row-main">
           <span class="row-title">{{ blueprint.title }}</span>
           <span class="faint row-sub mono">
-            {{ blueprint.slug }} · {{ blueprint.region_kind }} · v{{ blueprint.version }}
+            {{ blueprint.slug }} · {{ label(blueprint.region_kind) }} · v{{ blueprint.version }}
           </span>
         </div>
-        <span class="chip">{{ blueprint.status }}</span>
+        <span class="chip">{{ label(blueprint.status) }}</span>
       </li>
     </ul>
 
     <div v-if="latest" class="card inner">
-      <h3 class="section-title">Pipeline · {{ latest.slug }}</h3>
+      <h3 class="section-title">流水线 · {{ latest.slug }}</h3>
       <div class="actions">
         <button
           v-if="can(latest, 'approve')"
@@ -204,7 +203,7 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'approve')"
         >
-          Approve blueprint
+          批准蓝图
         </button>
         <button
           v-if="can(latest, 'package')"
@@ -212,7 +211,7 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'package')"
         >
-          Generate package
+          生成包
         </button>
         <button
           v-if="can(latest, 'sandbox')"
@@ -220,7 +219,7 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'sandbox')"
         >
-          Run sandbox
+          运行沙箱
         </button>
         <button
           v-if="can(latest, 'canary')"
@@ -228,7 +227,7 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'canary')"
         >
-          Promote to canary
+          推进到灰度
         </button>
         <button
           v-if="can(latest, 'activate')"
@@ -236,7 +235,7 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'activate')"
         >
-          Activate
+          激活
         </button>
         <button
           v-if="can(latest, 'retire')"
@@ -244,37 +243,37 @@ onMounted(() => void guard(load));
           :disabled="busy"
           @click="step(latest, 'retire')"
         >
-          Retire
+          退役
         </button>
       </div>
 
       <p class="faint small">
-        capabilities: {{ latest.capabilities.join(', ') }} · exit:
+        能力：{{ latest.capabilities.join('、') }} · 退出计划：
         {{ latest.exit_plan.dataHandling }}
       </p>
 
       <div v-if="latestPackage" class="package">
         <div class="fact">
-          <span class="k">Package</span>
+          <span class="k">包</span>
           <span class="v mono"
             >{{ latestPackage.version }} · {{ latestPackage.digest.slice(0, 24) }}…</span
           >
         </div>
         <div class="fact">
-          <span class="k">Production secrets</span>
+          <span class="k">生产密钥</span>
           <span class="v mono">
-            {{ latestPackage.manifest.productionSecrets.length }} (a new region starts with none)
+            {{ latestPackage.manifest.productionSecrets.length }}（新区域从零开始）
           </span>
         </div>
       </div>
 
       <div v-if="latestReport" class="report" :class="latestReport.status">
         <div class="fact">
-          <span class="k">Sandbox</span>
-          <span class="v">{{ latestReport.status }}</span>
+          <span class="k">沙箱</span>
+          <span class="v">{{ label(latestReport.status) }}</span>
         </div>
         <div class="fact">
-          <span class="k">Contract</span>
+          <span class="k">契约检查</span>
           <span class="v mono">
             {{ latestReport.contract.filter((check) => check.passed).length }}/{{
               latestReport.contract.length
@@ -282,7 +281,7 @@ onMounted(() => void guard(load));
           </span>
         </div>
         <div class="fact">
-          <span class="k">Faults</span>
+          <span class="k">故障注入</span>
           <span class="v mono">
             {{ latestReport.fault.filter((check) => check.passed).length }}/{{
               latestReport.fault.length
@@ -290,13 +289,13 @@ onMounted(() => void guard(load));
           </span>
         </div>
         <div class="fact">
-          <span class="k">Cleanup</span>
+          <span class="k">清理</span>
           <span class="v mono">
-            released {{ latestReport.cleanup.released }}, leaked {{ latestReport.cleanup.leaked }}
+            释放 {{ latestReport.cleanup.released }}，泄漏 {{ latestReport.cleanup.leaked }}
           </span>
         </div>
         <div class="fact">
-          <span class="k">Production grants</span>
+          <span class="k">生产授权</span>
           <span class="v mono">{{ latestReport.productionGrants.length }}</span>
         </div>
         <ul v-if="latestReport.status === 'failed'" class="checks">
@@ -312,13 +311,13 @@ onMounted(() => void guard(load));
         </ul>
       </div>
 
-      <h3 class="section-title">Generated UI (rendered from the spec)</h3>
+      <h3 class="section-title">生成的界面（按规范渲染）</h3>
       <UiSpecView :spec="latest.ui_spec" />
     </div>
 
     <ul v-if="similar.length > 0" class="notices">
       <li v-for="hit in similar" :key="hit.id" class="notice-line">
-        similar {{ hit.kind }}: {{ hit.label }} — {{ hit.reason }}
+        类似 {{ hit.kind }}：{{ hit.label }} — {{ hit.reason }}
       </li>
     </ul>
     <p v-if="notice" class="notice-text">{{ notice }}</p>
