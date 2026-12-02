@@ -74,6 +74,17 @@ const hasRegions = computed(() => (state.view?.world.regions.length ?? 0) > 0);
 const regionCount = computed(() => state.view?.world.regions.length ?? 0);
 const agentCount = computed(() => state.view?.world.agents.length ?? 0);
 const visibleRegions = computed(() => state.view?.world.regions ?? []);
+const dockOpen = computed(
+  () =>
+    state.selectedAgentId !== null ||
+    state.selectedTaskId !== null ||
+    state.selectedRegionId !== null ||
+    state.showApprovals ||
+    state.showSafety ||
+    state.showWork ||
+    state.showCreator ||
+    state.showDevices,
+);
 
 function hexColour(value: number): string {
   return `#${value.toString(16).padStart(6, '0')}`;
@@ -1251,7 +1262,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="scene" :class="{ 'list-mode': state.listMode }">
+  <div class="scene" :class="{ 'list-mode': state.listMode, 'with-dock': dockOpen }">
     <div v-if="state.listMode" class="list p-scroll">
       <div class="list-inner">
         <header class="list-head">
@@ -1391,6 +1402,7 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 4;
   padding: 78px 24px 28px;
+  transition: padding-right 180ms ease;
   background:
     radial-gradient(70% 50% at 50% 0%, rgba(85, 230, 176, 0.05), transparent 70%),
     rgba(4, 14, 18, 0.97);
@@ -1705,6 +1717,12 @@ onBeforeUnmount(() => {
   font-size: 9px;
   letter-spacing: 0.14em;
   pointer-events: none;
+}
+
+@media (min-width: 900px) {
+  .scene.with-dock .list {
+    padding-right: 460px;
+  }
 }
 
 @media (max-width: 760px) {
