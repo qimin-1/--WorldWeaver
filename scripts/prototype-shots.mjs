@@ -117,6 +117,40 @@ await shoot('1440-task', 1440, 900, async (page) => {
 await shoot('1024', 1024, 768);
 await shoot('390', 390, 844);
 
+// Prove the camera controls move the actual camera, not just an animation frame.
+{
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies([
+    { name: 'wh_session', value: session, domain: new URL(BASE).hostname, path: '/' },
+  ]);
+  const page = await context.newPage();
+  await page.goto(`${BASE}/prototype.html`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1800);
+
+  const host = page.locator('.scene-canvas');
+  const zoomBefore = await host.getAttribute('data-zoom');
+  await page.mouse.move(720, 460);
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(250);
+  const zoomAfter = await host.getAttribute('data-zoom');
+
+  const cameraBefore = await host.getAttribute('data-camera');
+  await page.mouse.move(640, 460);
+  await page.mouse.down();
+  await page.mouse.move(760, 520, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const cameraAfter = await host.getAttribute('data-camera');
+
+  const zoomChanged = Number(zoomAfter) > Number(zoomBefore);
+  const panChanged = cameraAfter !== cameraBefore;
+  console.log(
+    `interaction: zoom ${zoomBefore} -> ${zoomAfter} (${zoomChanged ? 'ok' : 'FAIL'}), camera ${cameraBefore} -> ${cameraAfter} (${panChanged ? 'ok' : 'FAIL'})`,
+  );
+  if (!zoomChanged || !panChanged) process.exitCode = 1;
+  await context.close();
+}
+
 await browser.close();
 if (errors.length > 0) {
   console.error('browser errors:');

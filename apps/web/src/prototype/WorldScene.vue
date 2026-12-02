@@ -1016,6 +1016,12 @@ function applyCamera(): void {
   if (camera === null) return;
   camera.scale.set(scale);
   camera.position.set(offsetX, offsetY);
+  // Read-only test hooks: the acceptance script proves wheel zoom and drag pan actually changed
+  // the camera instead of only producing a different animation frame.
+  if (host.value !== null) {
+    host.value.dataset.zoom = scale.toFixed(3);
+    host.value.dataset.camera = `${Math.round(offsetX)},${Math.round(offsetY)}`;
+  }
 }
 
 function fitView(): void {
