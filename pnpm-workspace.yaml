@@ -1,0 +1,6 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'regions/*'
+allowBuilds:
+  esbuild: true

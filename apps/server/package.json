@@ -1,0 +1,43 @@
+{
+  "name": "@world-harness/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/static": "^8.2.0",
+    "@fastify/websocket": "^11.2.0",
+    "@world-harness/agents": "workspace:*",
+    "@world-harness/capabilities": "workspace:*",
+    "@world-harness/continuity": "workspace:*",
+    "@world-harness/events": "workspace:*",
+    "@world-harness/identity": "workspace:*",
+    "@world-harness/kernel": "workspace:*",
+    "@world-harness/models": "workspace:*",
+    "@world-harness/observations": "workspace:*",
+    "@world-harness/policies": "workspace:*",
+    "@world-harness/protocol": "workspace:*",
+    "@world-harness/regions": "workspace:*",
+    "@world-harness/region-discovery": "workspace:*",
+    "@world-harness/region-news": "workspace:*",
+    "@world-harness/region-optimization": "workspace:*",
+    "@world-harness/region-creator": "workspace:*",
+    "@world-harness/region-devices": "workspace:*",
+    "@world-harness/region-quant": "workspace:*",
+    "@world-harness/region-commerce": "workspace:*",
+    "@world-harness/region-media": "workspace:*",
+    "@world-harness/simulations": "workspace:*",
+    "@world-harness/tasks": "workspace:*",
+    "@world-harness/ui-projection": "workspace:*",
+    "@world-harness/vault": "workspace:*",
+    "@world-harness/verification": "workspace:*",
+    "fastify": "^5.6.2",
+    "pg": "^8.23.1"
+  }
+}

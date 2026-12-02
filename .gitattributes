@@ -1,0 +1,14 @@
+# Normalise line endings so the repository behaves the same on Windows and Linux.
+# Text files are stored with LF; shell scripts must stay LF or bash on the server breaks.
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.sql  text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+
+*.png  binary
+*.jpg  binary
+*.woff2 binary

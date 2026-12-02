@@ -1,0 +1,283 @@
+/**
+ * Design tokens and base styles.
+ *
+ * A control-room aesthetic: deep slate surfaces, a single cyan accent for "live", amber for
+ * "attention", red reserved for failure and stop. Every state also carries a label or icon, never
+ * colour alone (§24.4, §46.9 accessibility).
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces */
+  --bg: #0b0f14;
+  --bg-raised: #111823;
+  --bg-sunken: #070a0e;
+  --panel: #131c28;
+  --panel-hover: #182433;
+  --border: #1f2b3a;
+  --border-strong: #2c3d51;
+
+  /* text */
+  --text: #e6eef8;
+  --text-dim: #9fb0c4;
+  --text-faint: #6b7f96;
+
+  /* accents */
+  --accent: #3ddc97;
+  --accent-dim: #1f8a5f;
+  --info: #4cc2ff;
+  --warn: #f5b544;
+  --danger: #ff5c6c;
+  --violet: #a78bfa;
+
+  /* state */
+  --state-sleeping: #55677d;
+  --state-queued: #7b8fa6;
+  --state-reasoning: #4cc2ff;
+  --state-waiting-tool: #38bdf8;
+  --state-executing: #3ddc97;
+  --state-waiting-approval: #f5b544;
+  --state-verifying: #a78bfa;
+  --state-blocked: #f08a5d;
+  --state-failed: #ff5c6c;
+  --state-paused: #8b9bb0;
+  --state-result-unknown: #e879b9;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --mono: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
+  --sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background:
+    radial-gradient(1200px 800px at 12% -10%, rgba(76, 194, 255, 0.07), transparent 60%),
+    radial-gradient(900px 700px at 100% 0%, rgba(61, 220, 151, 0.06), transparent 55%), var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 7px 12px;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    transform 90ms ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--panel-hover);
+  border-color: var(--accent-dim);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: linear-gradient(180deg, #46e6a4, #2fbf82);
+  border-color: #2fbf82;
+  color: #04120b;
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #57f0b2, #38cc8e);
+}
+
+button.danger {
+  border-color: #71222b;
+  background: #2a1116;
+  color: #ff97a1;
+}
+
+button.danger:hover:not(:disabled) {
+  background: #3a171d;
+  border-color: var(--danger);
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--panel-hover);
+  color: var(--text);
+}
+
+input,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  width: 100%;
+}
+
+input:focus,
+textarea:focus,
+button:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+
+/*
+ * Touch targets (§46.9, UI-07). A 35px button is fine with a mouse and too small with a thumb;
+ * coarse pointers get a 36px floor so the approval buttons stay tappable on a phone.
+ */
+@media (pointer: coarse) {
+  button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.dim {
+  color: var(--text-dim);
+}
+
+.faint {
+  color: var(--text-faint);
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-faint);
+}
+
+/* Activity colours — always paired with a text label elsewhere. */
+.a-sleeping {
+  --activity: var(--state-sleeping);
+}
+.a-queued {
+  --activity: var(--state-queued);
+}
+.a-reasoning {
+  --activity: var(--state-reasoning);
+}
+.a-waiting_tool {
+  --activity: var(--state-waiting-tool);
+}
+.a-executing {
+  --activity: var(--state-executing);
+}
+.a-waiting_approval {
+  --activity: var(--state-waiting-approval);
+}
+.a-verifying {
+  --activity: var(--state-verifying);
+}
+.a-blocked {
+  --activity: var(--state-blocked);
+}
+.a-failed {
+  --activity: var(--state-failed);
+}
+.a-paused {
+  --activity: var(--state-paused);
+}
+.a-result_unknown {
+  --activity: var(--state-result-unknown);
+}
+.a-idle {
+  --activity: var(--text-dim);
+}
+
+.activity-dot {
+  background: var(--activity, var(--text-faint));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--activity, transparent) 60%, transparent);
+}
+
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.scroll::-webkit-scrollbar-thumb {
+  background: #22303f;
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

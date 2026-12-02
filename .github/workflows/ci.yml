@@ -1,0 +1,89 @@
+# CI: one pipeline, install → static checks → tests → build (§17.4.3).
+#
+# Runs on every push and pull request. A red pipeline blocks completion; it is never
+# reported as green. No secrets are needed: tests use fakes and a disposable PostgreSQL
+# service container.
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: wh_owner
+          POSTGRES_PASSWORD: ci-not-a-real-secret
+          POSTGRES_DB: world_harness_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      WH_DB_HOST: 127.0.0.1
+      WH_DB_PORT: '5432'
+      WH_DB_NAME: world_harness_test
+      WH_DB_USER: wh_owner
+      WH_DB_PASSWORD: ci-not-a-real-secret
+      WH_TEST_DATABASE_URL: postgres://wh_owner:ci-not-a-real-secret@127.0.0.1:5432/world_harness_test
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the desensitisation/traceability checks can inspect it.
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install (from lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Format
+        run: pnpm format:check
+
+      - name: Migrate a clean database
+        run: |
+          PGPASSWORD=ci-not-a-real-secret psql -h 127.0.0.1 -U wh_owner -d world_harness_test \
+            -v ON_ERROR_STOP=1 -f packages/events/migrations/0000_init_core.sql
+
+      - name: Tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: No secrets committed
+        run: |
+          # Cheap guard, not a substitute for the §10.3 gate before any publication.
+          if git ls-files | grep -E '(^|/)(\.env|id_rsa|id_ed25519|.*\.pem)$'; then
+            echo "::error::a secret-shaped file is tracked in git"
+            exit 1
+          fi
+          echo "no tracked secret-shaped files"

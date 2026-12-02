@@ -1,0 +1,43 @@
+/**
+ * Public surface of @world-harness/tasks.
+ */
+
+export {
+  TASK_STATUSES,
+  TERMINAL_TASK_STATUSES,
+  isTerminal,
+  canTransitionTask,
+  assertTaskTransition,
+  validateTaskSpec,
+  normalizeInputHash,
+  canonicalStringify,
+  judgeIdempotency,
+  assertAcyclic,
+  topologicalOrder,
+  type TaskStatus,
+  type TaskSpec,
+  type TaskBudget,
+  type IdempotencyVerdict,
+} from './task.js';
+
+export {
+  requestCancel,
+  acknowledgeCancel,
+  assertDispatchable,
+  pendingCancellations,
+  cancelTasksInStatuses,
+  loadTaskStatuses,
+  type CancelDeps,
+  type CancelOutcome,
+  type CancelAck,
+  type RequestCancelInput,
+} from './cancel.js';
+
+export {
+  computeSubtaskRollup,
+  rollUpSubtasks,
+  type ChildOutcome,
+  type SubtaskRollup,
+  type RollupInput,
+  type RollupResult,
+} from './rollup.js';

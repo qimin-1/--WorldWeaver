@@ -1,0 +1,82 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist"
+  },
+  "include": ["src/**/*.ts"],
+  "references": [
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/events"
+    },
+    {
+      "path": "../../packages/kernel"
+    },
+    {
+      "path": "../../packages/identity"
+    },
+    {
+      "path": "../../packages/models"
+    },
+    {
+      "path": "../../packages/agents"
+    },
+    {
+      "path": "../../packages/tasks"
+    },
+    {
+      "path": "../../packages/capabilities"
+    },
+    {
+      "path": "../../packages/regions"
+    },
+    {
+      "path": "../../packages/observations"
+    },
+    {
+      "path": "../../packages/verification"
+    },
+    {
+      "path": "../../packages/ui-projection"
+    },
+    {
+      "path": "../../packages/vault"
+    },
+    {
+      "path": "../../packages/policies"
+    },
+    {
+      "path": "../../packages/simulations"
+    },
+    {
+      "path": "../../regions/news"
+    },
+    {
+      "path": "../../regions/discovery"
+    },
+    {
+      "path": "../../regions/optimization"
+    },
+    {
+      "path": "../../regions/creator"
+    },
+    {
+      "path": "../../regions/devices"
+    },
+    {
+      "path": "../../regions/quant"
+    },
+    {
+      "path": "../../regions/commerce"
+    },
+    {
+      "path": "../../regions/media"
+    },
+    {
+      "path": "../../packages/continuity"
+    }
+  ]
+}
