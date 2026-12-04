@@ -1,0 +1,24 @@
+{
+  "name": "@world-harness/console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "3D miniature-city operator console (Three.js) served at the root of the control plane",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/check-sources.mjs && vue-tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "lucide-vue-next": "^0.544.0",
+    "three": "^0.187.0",
+    "vue": "^3.5.24"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-vue": "^6.0.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.4",
+    "vue-tsc": "^3.1.4"
+  }
+}

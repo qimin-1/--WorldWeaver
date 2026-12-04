@@ -4,4 +4,6 @@ packages:
   - 'regions/*'
 allowBuilds:
   esbuild: true
-  protobufjs: set this to true or false
+  # protobufjs only prints a funding notice in its postinstall; nothing is generated. Denying it
+  # explicitly keeps `pnpm install` from failing the install-status check on a fresh clone.
+  protobufjs: false

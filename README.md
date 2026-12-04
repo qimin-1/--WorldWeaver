@@ -45,6 +45,14 @@ done
 
 `pnpm check` is the single aggregate gate. It requires `WH_TEST_DATABASE_URL` pointing at a dedicated, migrated test database and refuses to start if integration tests would be skipped. `pnpm test:unit` is the explicit fast unit-only command; its skipped integration tests are not a full pass. A change is not "verified" until the full gate passes.
 
+`pnpm build` compiles the 3D console (`apps/console`) into `apps/console/dist`, which the centre
+serves at `/`. For front-end work, run Vite against the API through its proxy instead of rebuilding:
+
+```bash
+pnpm --dir apps/console dev                                  # proxy target 127.0.0.1:18095 (SSH tunnel)
+WH_DEV_PROXY=http://127.0.0.1:8095 pnpm --dir apps/console dev  # or a local centre on 8095
+```
+
 ## Configuration
 
 All configuration comes from the environment; every key is documented in `.env.example`.
@@ -58,7 +66,8 @@ still in place.
 | ------------------------ | ------------------------------------------------------------------------------------------ |
 | `apps/server`            | Centre API and control plane (HTTP surface)                                                |
 | `apps/worker`            | Outbox/retention sweeps and the standalone Pi code-task worker                             |
-| `apps/web`               | World map and console (frontend)                                                           |
+| `apps/console`           | 3D miniature-city operator console (Three.js) — the served front end                       |
+| `apps/web`               | Earlier 2D console (legacy reference; served only when `apps/console` is not built)        |
 | `apps/node-agent`        | Cross-platform node agent (server/PC/phone gateway)                                        |
 | `packages/protocol`      | **Single source of truth**: ids, time, errors, event envelope                              |
 | `packages/kernel`        | Module lifecycle and wiring                                                                |
@@ -195,8 +204,12 @@ Pi repository; it never installs or executes candidate code. Run it after `pnpm 
 
 ## Verification
 
-- `pnpm check` — **77 test files / 857 tests**, zero skipped; typecheck, lint, format, service and
-  Web build (833 modules) currently pass.
+- `pnpm check` — **79 test files / 874 tests**, zero skipped; typecheck, lint, format, service and
+  3D console build (1,716 modules) currently pass. 17 of those tests cover the console's label
+  mapping, formatting helpers and deterministic RNG.
+- `scripts/console-smoke.e2e.mjs` — deployed-console smoke: login, `/api/*` status codes,
+  `/ws` delivery, a non-empty WebGL frame, time presets and a live inspector opened from the
+  command palette (`WH_BASE_URL`, `WH_USER`, `WH_PASS` from the environment).
 - `docs/acceptance-matrix.md` — all 54 global acceptance cases with the test that proves each,
   plus the v1.1.0 discovery, replica, Pi, layout, governance and model-connection evidence.
 - `docs/performance-report.md` — append/projection latency baseline (regression reference, not a

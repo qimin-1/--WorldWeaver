@@ -3689,9 +3689,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // -------------------------------------------------------------------------
   // Static frontend (production build), if present
   // -------------------------------------------------------------------------
-  const webRoot = join(process.cwd(), 'apps/web/dist');
-  try {
-    await readFile(join(webRoot, 'index.html'));
+  // The 3D console is the product front end. The earlier 2D console stays checked in under
+  // `apps/web` as a legacy reference and is served only when the console has not been built.
+  let webRoot: string | null = null;
+  for (const candidate of ['apps/console/dist', 'apps/web/dist']) {
+    const root = join(process.cwd(), candidate);
+    try {
+      await readFile(join(root, 'index.html'));
+      webRoot = root;
+      break;
+    } catch {
+      // Not built in this checkout; try the next candidate.
+    }
+  }
+
+  // With no build present (development) the API still works and the UI is served by Vite.
+  if (webRoot !== null) {
     await app.register(fastifyStatic, { root: webRoot, prefix: '/' });
     app.setNotFoundHandler((request, reply) => {
       if (request.url.startsWith('/api/')) {
@@ -3702,8 +3715,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       // SPA fallback: the client router owns the paths.
       return reply.sendFile('index.html');
     });
-  } catch {
-    // No build yet (development): the API still works, the UI is served by Vite.
   }
 
   return app;
