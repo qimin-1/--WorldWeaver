@@ -14,6 +14,8 @@
  *   - whether the WORK is correct, which is a separate verification step (§13).
  */
 
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
 import { ProtocolError } from '@world-harness/protocol';
 
 /** What a caller asks for. Provider-neutral by construction. */
@@ -133,13 +135,18 @@ export function validateCodeTaskRequest(request: CodeTaskRequest, allowedRoot: s
       details: { received: request.branch.slice(0, 128) },
     });
   }
-  if (!request.workspacePath.startsWith('/')) {
+  if (!isAbsolute(request.workspacePath)) {
     throw new ProtocolError('VALIDATION_FAILED', 'workspacePath must be absolute');
   }
   if (request.workspacePath.split('/').includes('..')) {
     throw new ProtocolError('VALIDATION_FAILED', 'workspacePath must not contain ..');
   }
-  if (!request.workspacePath.startsWith(allowedRoot)) {
+  const workspaceRelative = relative(resolve(allowedRoot), resolve(request.workspacePath));
+  if (
+    workspaceRelative === '..' ||
+    workspaceRelative.startsWith(`..${sep}`) ||
+    isAbsolute(workspaceRelative)
+  ) {
     throw new ProtocolError(
       'PERMISSION_DENIED',
       'workspacePath is outside the workspace root this region may touch',
@@ -148,7 +155,7 @@ export function validateCodeTaskRequest(request: CodeTaskRequest, allowedRoot: s
   }
   if (
     request.protectedPaths !== undefined &&
-    request.protectedPaths.some((path) => path.includes('..'))
+    request.protectedPaths.some((path) => isAbsolute(path) || /(^|[\\/])\.\.([\\/]|$)/.test(path))
   ) {
     throw new ProtocolError('VALIDATION_FAILED', 'protectedPaths must not contain ..');
   }
@@ -166,7 +173,11 @@ export function touchesProtected(
   return changes
     .map((change) => change.path)
     .filter(
-      (path) => blocked.has(path) || protectedPaths.some((prefix) => path.startsWith(prefix)),
+      (path) =>
+        blocked.has(path) ||
+        protectedPaths.some((prefix) =>
+          path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`),
+        ),
     );
 }
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily encrypted World Harness backup
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+Persistent=true
+RandomizedDelaySec=10m
+Unit=world-harness-backup.service
+
+[Install]
+WantedBy=timers.target

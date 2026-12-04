@@ -14,6 +14,8 @@ export {
   resetDownloadGrants,
   listArtifacts,
   getArtifact,
+  sweepExpiredArtifacts,
+  type RetentionSweepResult,
   type BlobStore,
   type StoreArtifactInput,
   type ArtifactRecord,

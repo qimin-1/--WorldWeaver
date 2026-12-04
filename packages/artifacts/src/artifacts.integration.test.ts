@@ -33,6 +33,7 @@ import {
   revokeDownloadGrant,
   revokeDownloadGrantsForArtifact,
   storeArtifact,
+  sweepExpiredArtifacts,
   type ArtifactRecord,
 } from './artifacts.js';
 
@@ -180,5 +181,52 @@ describe.skipIf(!hasTestDatabase)('artifact download grants (DT-07)', () => {
       .from(tables.artifacts)
       .where(eq(tables.artifacts.id, artifact.id));
     expect(row?.contentHash).toBe(artifact.contentHash);
+  });
+
+  it('deletes expired bytes while respecting legal hold', async () => {
+    const expired = await storeBytes('expired bytes');
+    const held = await storeBytes('legally held bytes');
+    await db
+      .update(tables.artifacts)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(tables.artifacts.id, expired.id));
+    await db
+      .update(tables.artifacts)
+      .set({ expiresAt: new Date(Date.now() - 1000), legalHold: true })
+      .where(eq(tables.artifacts.id, held.id));
+
+    const result = await withTransaction(pool, async (_tx, client) =>
+      sweepExpiredArtifacts(createTx(client), store, tenantId, Date.now()),
+    );
+    expect(result).toMatchObject({ expired: 2, bytes_deleted: 1, legal_holds: 1 });
+    await expect(
+      withTransaction(pool, async (_tx, client) =>
+        readArtifact(createTx(client), store, tenantId, expired.id),
+      ),
+    ).rejects.toMatchObject({ code: 'ARTIFACT_MISSING' });
+    await expect(
+      withTransaction(pool, async (_tx, client) =>
+        readArtifact(createTx(client), store, tenantId, held.id),
+      ),
+    ).resolves.toBeTruthy();
+  });
+
+  it('retains shared content until the last live reference expires', async () => {
+    const expired = await storeBytes('shared-content');
+    const live = await storeBytes('shared-content');
+    await db
+      .update(tables.artifacts)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(tables.artifacts.id, expired.id));
+
+    const result = await withTransaction(pool, async (_tx, client) =>
+      sweepExpiredArtifacts(createTx(client), store, tenantId, Date.now()),
+    );
+    expect(result).toMatchObject({ bytes_deleted: 0, shared_bytes_retained: 1 });
+    await expect(
+      withTransaction(pool, async (_tx, client) =>
+        readArtifact(createTx(client), store, tenantId, live.id),
+      ),
+    ).resolves.toBeTruthy();
   });
 });

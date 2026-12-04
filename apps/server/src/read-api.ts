@@ -65,12 +65,18 @@ import {
 import { listModelRequests, summarizeTenantSpend } from '@world-harness/models';
 import {
   runDailyCheck,
+  runWeeklyCheck,
   collectMetrics,
   listAlerts,
   acknowledgeAlert,
   collectDataInventory,
   exportTenantData,
   dataLineage,
+  requestAccountDeletion,
+  executeAccountDeletion,
+  requestDataTransfer,
+  approveDataTransfer,
+  completeDataTransfer,
 } from '@world-harness/kernel';
 import {
   authenticateNode,
@@ -96,6 +102,8 @@ import {
   advanceMigration,
   findRegionTemplate,
   getMigration,
+  CURRENT_REGION_TEMPLATES,
+  RETAINED_REGION_TEMPLATES,
   listMigrations,
   REGION_TEMPLATES,
   requestMigration,
@@ -194,13 +202,32 @@ export function registerReadApi(ctx: ReadApiContext): void {
           slug: tables.modelProviders.slug,
           kind: tables.modelProviders.kind,
           displayName: tables.modelProviders.displayName,
+          baseUrl: tables.modelProviders.baseUrl,
           capabilities: tables.modelProviders.capabilities,
           health: tables.modelProviders.health,
           enabled: tables.modelProviders.enabled,
         })
         .from(tables.modelProviders)
         .where(eq(tables.modelProviders.tenantId, identity.tenantId));
-      return { providers: rows };
+      return {
+        providers: rows.map((row) => {
+          const capabilities = (row.capabilities ?? {}) as { models?: unknown };
+          return {
+            id: row.id,
+            slug: row.slug,
+            kind: row.kind,
+            display_name: row.displayName,
+            base_url: row.baseUrl,
+            models: Array.isArray(capabilities.models)
+              ? capabilities.models.filter(
+                  (item): item is string => typeof item === 'string' && item.length > 0,
+                )
+              : [],
+            health: row.health,
+            enabled: row.enabled,
+          };
+        }),
+      };
     } catch (err) {
       return fail(reply, err);
     }
@@ -219,7 +246,15 @@ export function registerReadApi(ctx: ReadApiContext): void {
         })
         .from(tables.modelProfiles)
         .where(eq(tables.modelProfiles.tenantId, identity.tenantId));
-      return { profiles: rows };
+      return {
+        profiles: rows.map((row) => ({
+          id: row.id,
+          slug: row.slug,
+          display_name: row.displayName,
+          config: row.config,
+          max_sensitivity: row.maxSensitivity,
+        })),
+      };
     } catch (err) {
       return fail(reply, err);
     }
@@ -1187,6 +1222,15 @@ export function registerReadApi(ctx: ReadApiContext): void {
     }
   });
 
+  app.get('/api/v1/operations/weekly-check', async (request, reply) => {
+    try {
+      const identity = await user(request);
+      return { report: await runWeeklyCheck(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   app.get('/api/v1/metrics', async (request, reply) => {
     try {
       const identity = await user(request);
@@ -1275,6 +1319,120 @@ export function registerReadApi(ctx: ReadApiContext): void {
           throw new ProtocolError('VALIDATION_FAILED', 'no lineage for that object');
         }
         return { lineage };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Body: { target_user_id?: string } }>(
+    '/api/v1/data/deletion-requests',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        requireRole(identity, 'owner');
+        const targetUserId = request.body?.target_user_id ?? identity.userId;
+        const result = await withTransaction(pool, async (_tx, client) =>
+          requestAccountDeletion(createTx(client), {
+            tenantId: identity.tenantId,
+            targetUserId,
+            requestedBy: identity.userId,
+          }),
+        );
+        return reply.code(201).send(result);
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { confirmation_hash?: string } }>(
+    '/api/v1/data/deletion-requests/:id/execute',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        requireRole(identity, 'owner');
+        if (request.body?.confirmation_hash === undefined)
+          throw new ProtocolError('VALIDATION_FAILED', 'confirmation_hash is required');
+        const result = await withTransaction(pool, async (_tx, client) =>
+          executeAccountDeletion(createTx(client), blobStore, {
+            tenantId: identity.tenantId,
+            requestId: request.params.id,
+            actorId: identity.userId,
+            confirmationHash: request.body!.confirmation_hash!,
+          }),
+        );
+        return { result };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{
+    Body: {
+      artifact_id?: string;
+      from_region_id?: string;
+      to_region_id?: string;
+      purpose?: string;
+    };
+  }>('/api/v1/data/transfers', async (request, reply) => {
+    try {
+      const identity = await user(request);
+      requireRole(identity, 'operator');
+      const body = request.body ?? {};
+      if (!body.artifact_id || !body.from_region_id || !body.to_region_id || !body.purpose)
+        throw new ProtocolError('VALIDATION_FAILED', 'artifact, regions and purpose are required');
+      const transfer = await withTransaction(pool, async (_tx, client) =>
+        requestDataTransfer(createTx(client), {
+          tenantId: identity.tenantId,
+          artifactId: body.artifact_id!,
+          fromRegionId: body.from_region_id!,
+          toRegionId: body.to_region_id!,
+          purpose: body.purpose!,
+          requestedBy: identity.userId,
+        }),
+      );
+      return reply.code(201).send({ transfer });
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/data/transfers/:id/approve',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        requireRole(identity, 'owner');
+        const transfer = await withTransaction(pool, async (_tx, client) =>
+          approveDataTransfer(createTx(client), {
+            tenantId: identity.tenantId,
+            transferId: request.params.id,
+            actorId: identity.userId,
+          }),
+        );
+        return { transfer };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/data/transfers/:id/complete',
+    async (request, reply) => {
+      try {
+        const identity = await user(request);
+        requireRole(identity, 'owner');
+        const reference = await withTransaction(pool, async (_tx, client) =>
+          completeDataTransfer(createTx(client), {
+            tenantId: identity.tenantId,
+            transferId: request.params.id,
+            actorId: identity.userId,
+          }),
+        );
+        return { reference };
       } catch (err) {
         return fail(reply, err);
       }
@@ -1544,7 +1702,16 @@ export function registerReadApi(ctx: ReadApiContext): void {
   app.get('/api/v1/regions/templates', async (request, reply) => {
     try {
       await user(request);
-      return { templates: REGION_TEMPLATES, problems: validateRegionTemplates() };
+      const retained = new Set(RETAINED_REGION_TEMPLATES.map((template) => template.template_id));
+      return {
+        templates: REGION_TEMPLATES.map((template) => ({
+          ...template,
+          scope: retained.has(template.template_id) ? 'legacy-retained' : 'current',
+        })),
+        current_template_count: CURRENT_REGION_TEMPLATES.length,
+        retained_template_count: RETAINED_REGION_TEMPLATES.length,
+        problems: validateRegionTemplates(),
+      };
     } catch (err) {
       return fail(reply, err);
     }

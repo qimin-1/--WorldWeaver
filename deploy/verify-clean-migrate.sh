@@ -16,13 +16,14 @@
 set -euo pipefail
 
 PGPASSFILE_PATH=/root/.world-harness/pgpass
-MIGRATIONS_DIR=${MIGRATIONS_DIR:-/srv/world-harness/migrations}
-DB_NAME=${DB_NAME:-world_harness}
+MIGRATIONS_DIR=${MIGRATIONS_DIR:-/srv/world-harness/app/packages/events/migrations}
+DB_NAME=${DB_NAME:-world_harness_clean_check}
 INIT_MIGRATION="$MIGRATIONS_DIR/0000_init_core.sql"
 
 # The name is interpolated into DDL, so it must be a plain identifier.
-if [[ ! "$DB_NAME" =~ ^[a-zA-Z0-9_]+$ ]]; then
-  echo "FATAL: DB_NAME must match [a-zA-Z0-9_]+" >&2
+# This script drops its target: only a dedicated, unmistakable *_check database is allowed.
+if [[ ! "$DB_NAME" =~ ^[a-zA-Z0-9_]+$ ]] || [[ "$DB_NAME" != *_check ]]; then
+  echo "FATAL: DB_NAME must be a dedicated disposable database ending in _check" >&2
   exit 1
 fi
 

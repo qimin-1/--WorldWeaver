@@ -172,6 +172,8 @@ export interface ProjectionOptions {
   readonly viewerPrincipalId: string;
   /** What this viewer is cleared to see; content above this is summarised or omitted (§24.2). */
   readonly maxSensitivity: Sensitivity;
+  /** Server-authenticated role; observers never receive an approval action capability. */
+  readonly viewerRole?: string;
   readonly nowMs?: number;
   /** Progress older than this marks an agent as possibly stalled (§26.4). */
   readonly stalledAfterMs?: number;
@@ -392,7 +394,7 @@ export async function buildWorldView(db: Db, options: ProjectionOptions): Promis
       // Only a viewer cleared for `sensitive` sees unmasked preview fields.
       can_view_sensitive_details:
         SENSITIVITY_RANK[options.maxSensitivity] >= SENSITIVITY_RANK.sensitive,
-      can_open_approval: true,
+      can_open_approval: (options.viewerRole ?? 'owner') !== 'observer',
       is_stopped: stopRows[0]?.stopped ?? false,
     },
     world: {

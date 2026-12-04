@@ -6,6 +6,7 @@ import { worldStore } from '../store.js';
 import AgentPanel from '../components/AgentPanel.vue';
 import ApprovalCenter from '../components/ApprovalCenter.vue';
 import CreatorPanel from '../components/CreatorPanel.vue';
+import ConnectionsPanel from '../components/ConnectionsPanel.vue';
 import DevicesPanel from '../components/DevicesPanel.vue';
 import RegionPanel from '../components/RegionPanel.vue';
 import SafetyPanel from '../components/SafetyPanel.vue';
@@ -17,7 +18,16 @@ const emit = defineEmits<{ close: [] }>();
 
 const state = worldStore.state;
 
-type Kind = 'agent' | 'task' | 'region' | 'approvals' | 'safety' | 'work' | 'creator' | 'devices';
+type Kind =
+  | 'agent'
+  | 'task'
+  | 'region'
+  | 'approvals'
+  | 'safety'
+  | 'work'
+  | 'creator'
+  | 'devices'
+  | 'connections';
 
 const kind = computed<Kind>(() => {
   if (state.selectedAgentId !== null) return 'agent';
@@ -27,6 +37,7 @@ const kind = computed<Kind>(() => {
   if (state.showSafety) return 'safety';
   if (state.showWork) return 'work';
   if (state.showCreator) return 'creator';
+  if (state.showConnections) return 'connections';
   return 'devices';
 });
 
@@ -62,6 +73,8 @@ const eyebrow = computed(() => {
       return 'WORK & OPTIMIZATION';
     case 'creator':
       return 'REGION CREATOR';
+    case 'connections':
+      return 'MODEL CONNECTIONS';
     default:
       return 'NODES & DEVICES';
   }
@@ -75,6 +88,7 @@ const title = computed(() => {
   if (kind.value === 'safety') return '安全与风险';
   if (kind.value === 'work') return '工作与优化';
   if (kind.value === 'creator') return '区域创造区';
+  if (kind.value === 'connections') return '模型接入';
   return '节点与设备';
 });
 
@@ -93,8 +107,9 @@ const subtitle = computed(() => {
   }
   if (kind.value === 'devices') return '远程节点、手机与设备授权';
   if (kind.value === 'creator') return '蓝图、隔离测试与灰度发布';
+  if (kind.value === 'connections') return '模型 API 与保险柜引用';
   if (kind.value === 'safety') return '全局停止、密钥与风险实验室';
-  return '新闻、项目发现与审核优化';
+  return '项目发现、复刻与审核优化';
 });
 
 const statusText = computed(() => {
@@ -159,7 +174,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
                         ? 'briefcase'
                         : kind === 'creator'
                           ? 'spark'
-                          : 'layers'
+                          : kind === 'connections'
+                            ? 'tool'
+                            : 'layers'
           "
           :size="17"
         />
@@ -209,6 +226,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
       <SafetyPanel v-else-if="kind === 'safety'" />
       <WorkPanel v-else-if="kind === 'work'" />
       <CreatorPanel v-else-if="kind === 'creator'" />
+      <ConnectionsPanel v-else-if="kind === 'connections'" />
       <DevicesPanel v-else-if="kind === 'devices'" />
     </div>
   </aside>
@@ -442,8 +460,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   padding: 14px 16px 20px;
 }
 
-/* The dock header is the single header; the embedded panel keeps its tabs and content. */
+/* The dock header is the single identity header, but real controls must stay visible. */
 .dock-body :deep(.panel-body > .head) {
+  display: none;
+}
+
+.dock-body :deep(.panel-body > .head:has(.head-actions)) {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 8px;
+}
+
+.dock-body :deep(.panel-body > .head:has(.head-actions) > div:first-child) {
   display: none;
 }
 

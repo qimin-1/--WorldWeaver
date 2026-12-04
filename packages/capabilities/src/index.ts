@@ -72,6 +72,8 @@ export {
   type ProviderBindingView,
 } from './catalog.js';
 
+export { registerCapability, seedBuiltinCapabilities, BUILTIN_CAPABILITIES } from './register.js';
+
 export type {
   CallContext,
   CallResult,

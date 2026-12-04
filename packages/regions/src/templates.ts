@@ -177,7 +177,7 @@ export const REGION_TEMPLATES: readonly RegionTemplate[] = [
   {
     template_id: 'coding-workspace',
     name: '编程工作区',
-    objective: '通过统一任务协议使用 Pi、DSH、OpenCode 或其他提供方。',
+    objective: '通过统一任务协议使用当前真实 Pi 样板与通用 FakeProvider。',
     roles: ['coding_manager', 'worker', 'code_verifier'],
     capabilities: [
       'code.task.execute.v1',
@@ -211,7 +211,7 @@ export const REGION_TEMPLATES: readonly RegionTemplate[] = [
   {
     template_id: 'phone',
     name: '手机区域',
-    objective: '接入一部手机的 App 与可选 ADB 能力，分别管理数据源。',
+    objective: '当前仅通过通用节点协议和模拟节点验证手机区域；真实 App 与 ADB 为后续独立插件。',
     roles: ['phone_assistant', 'privacy_reviewer'],
     capabilities: [
       'device.notification.read.v1',
@@ -377,6 +377,16 @@ export const REGION_TEMPLATES: readonly RegionTemplate[] = [
     acceptance: '中心重启后可查询 operation_id；输出通过技术验证后才可发布。',
   },
 ];
+
+const OUT_OF_SCOPE_TEMPLATE_IDS = new Set(['news', 'quant-research', 'commerce', 'media-editing']);
+
+/** v1.1.0 retains historical implementations but does not present them as new active templates. */
+export const CURRENT_REGION_TEMPLATES = REGION_TEMPLATES.filter(
+  (template) => !OUT_OF_SCOPE_TEMPLATE_IDS.has(template.template_id),
+);
+export const RETAINED_REGION_TEMPLATES = REGION_TEMPLATES.filter((template) =>
+  OUT_OF_SCOPE_TEMPLATE_IDS.has(template.template_id),
+);
 
 const IDS = /^[a-z][a-z0-9-]{2,47}$/;
 

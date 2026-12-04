@@ -71,6 +71,9 @@
       "path": "regions/discovery"
     },
     {
+      "path": "regions/replica"
+    },
+    {
       "path": "regions/optimization"
     },
     {

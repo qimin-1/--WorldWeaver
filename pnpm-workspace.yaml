@@ -4,3 +4,4 @@ packages:
   - 'regions/*'
 allowBuilds:
   esbuild: true
+  protobufjs: set this to true or false

@@ -1,0 +1,2 @@
+ALTER TABLE "task_inbox" DROP CONSTRAINT "task_inbox_kind_ck";--> statement-breakpoint
+ALTER TABLE "task_inbox" ADD CONSTRAINT "task_inbox_kind_ck" CHECK ("task_inbox"."kind" in ('query','suggestion','change_request','control','new_task','assistant'));

@@ -23,6 +23,37 @@ const feedbackKind = ref('incorrect');
 const feedbackNote = ref('');
 const feedbackState = ref<string | null>(null);
 const sendingFeedback = ref(false);
+const cancelling = ref(false);
+const canOperate = computed(() => state.user?.role === 'owner' || state.user?.role === 'operator');
+const canCancel = computed(
+  () =>
+    detail.value !== null &&
+    [
+      'queued',
+      'dispatching',
+      'running',
+      'waiting_tool',
+      'waiting_input',
+      'blocked',
+      'retry_wait',
+    ].includes(detail.value.task.status),
+);
+
+async function cancel(): Promise<void> {
+  if (!canCancel.value || cancelling.value) return;
+  if (!window.confirm('确认取消该任务？已产生的外部副作用会保留并进入对账。')) return;
+  cancelling.value = true;
+  error.value = null;
+  try {
+    await api.cancelTask(props.taskId, 'cancelled from task timeline');
+    await worldStore.refresh();
+    await load();
+  } catch (err) {
+    error.value = err instanceof ApiFailure ? humanError(err, '任务取消失败') : '任务取消失败';
+  } finally {
+    cancelling.value = false;
+  }
+}
 
 async function reportProblem(): Promise<void> {
   if (feedbackNote.value.trim().length === 0 || sendingFeedback.value) return;
@@ -95,6 +126,12 @@ watch(() => state.view?.as_of_sequence, load);
 
     <p v-if="detail" class="goal">{{ detail.task.goal }}</p>
 
+    <div v-if="canOperate && canCancel" class="actions">
+      <button class="danger" :disabled="cancelling" @click="cancel">
+        {{ cancelling ? '正在取消…' : '取消任务' }}
+      </button>
+    </div>
+
     <button v-if="agentId" class="back" @click="worldStore.selectAgent(agentId)">
       ← 返回执行该任务的智能体
     </button>
@@ -158,7 +195,7 @@ watch(() => state.view?.as_of_sequence, load);
       </ol>
     </section>
 
-    <section class="report">
+    <section v-if="canOperate" class="report">
       <h3 class="section-title">结果不对？</h3>
       <div class="report-row">
         <select v-model="feedbackKind" aria-label="反馈类型">
@@ -173,6 +210,7 @@ watch(() => state.view?.as_of_sequence, load);
           v-model="feedbackNote"
           type="text"
           placeholder="哪里出了问题？"
+          aria-label="问题说明"
           @keydown.enter="reportProblem"
         />
         <button

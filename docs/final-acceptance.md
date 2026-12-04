@@ -3,19 +3,20 @@
 This is the execution record for the final-acceptance chapters. It separates **automated**,
 **manual/observed**, and **not run** evidence; a section is not "passed" because the code exists.
 
-Candidate revision: source `fb3b998` (runtime code `83b610c`), public mirror `83b610c`,
-production deployment at `world_harness` with migration `0001` applied.
+Candidate revision: local worktree at 2026-12-04 (uncommitted); production deployed from that
+worktree and `world_harness` has migrations through `0007` applied. The earlier `8c4bbfd`
+candidate record is retained in `docs/execution-records/` for history.
 
 ## §52.1 Preparation
 
-| Requirement                                                         | Status      | Evidence                                                                                                                            |
-| ------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Freeze candidate revision and dependencies                          | done        | source HEAD and lockfile; `pnpm install --frozen-lockfile` on the production host                                                   |
-| Build a clean environment                                           | done        | `world_harness_clean_check` created from empty DB, migrations applied in order                                                      |
-| Restore desensitised test data                                      | done        | synthetic seed only; no user private accounts                                                                                       |
-| FakeProvider / simulated node / simulated phone / simulated payment | done        | `packages/models/src/fake-provider.ts`, `apps/server/src/simulations.ts`, `regions/devices` simulated connector, `packages/testing` |
-| At least one real read-only model or region connection              | **not run** | no real provider key was supplied; recorded as external-unverified                                                                  |
-| Register test accounts and datasets                                 | done        | `operator` owner account; synthetic `dev-world` tenant                                                                              |
+| Requirement                                                         | Status    | Evidence                                                                                                                                                                                          |
+| ------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Freeze candidate revision and dependencies                          | done      | source HEAD and lockfile; `pnpm install --frozen-lockfile` on the production host                                                                                                                 |
+| Build a clean environment                                           | done      | `world_harness_clean_check` created from empty DB, migrations applied in order                                                                                                                    |
+| Restore desensitised test data                                      | done      | synthetic seed only; no user private accounts                                                                                                                                                     |
+| FakeProvider / simulated node / simulated phone / simulated payment | done      | `packages/models/src/fake-provider.ts`, `apps/server/src/simulations.ts`, `regions/devices` simulated connector, `packages/testing`                                                               |
+| At least one real read-only model or region connection              | simulated | no real vendor key was supplied; the deployed console connected a synthetic OpenAI-compatible provider over loopback and the next chat used it. A real external account stays external-unverified |
+| Register test accounts and datasets                                 | done      | `operator` owner account; synthetic `dev-world` tenant                                                                                                                                            |
 
 ## §52.2 Cold start
 
@@ -28,12 +29,12 @@ production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.3 First world run
 
-| Check                                                             | Status           | Evidence                                                                 |
-| ----------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------ |
-| Create general manager / region manager / NPC / worker / verifier | seed + tests     | seed creates 4 agents of different roles; agent lifecycle tests          |
-| Create perception / archive / coding / server regions             | seed + templates | 3 seeded regions; 21 templates in `packages/regions/src/templates.ts`    |
-| User talks to NPC, then delegates a read-only task                | public e2e       | `agent-chat.e2e.mjs`: 4 agents, inspected one, message classified/queued |
-| Observe real state, movement, tool activity, result, verification | partially        | projection/WS tests + e2e; no real model/tool execution loop             |
+| Check                                                             | Status           | Evidence                                                                                      |
+| ----------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------- |
+| Create general manager / region manager / NPC / worker / verifier | seed + tests     | seed creates 4 agents of different roles; agent lifecycle tests                               |
+| Create perception / archive / coding / server regions             | seed + templates | 17 seeded current regions, one per §49 template; 21 templates total (17 current + 4 retained) |
+| User talks to NPC, then delegates a read-only task                | public e2e       | `agent-chat.e2e.mjs`: 4 agents, inspected one, message classified/queued                      |
+| Observe real state, movement, tool activity, result, verification | partially        | projection/WS tests + e2e; no real model/tool execution loop                                  |
 
 ## §52.4 Concurrency and conflict drill
 
@@ -70,11 +71,11 @@ production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.8 Provider replacement drill
 
-| Drill                                                      | Status              | Evidence                                                                            |
-| ---------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------- |
-| Swap FakeProvider and real provider on the same capability | partial             | model failover matrix uses providers with the same contract; no real provider key   |
-| Upstream incompatible version blocked by contract tests    | passed in tests     | `packages/models/src/failover.test.ts`, capability contract suites, creator sandbox |
-| Historical archive unaffected                              | passed structurally | events are immutable; provider swap does not rewrite history                        |
+| Drill                                                      | Status              | Evidence                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Swap FakeProvider and real provider on the same capability | simulated           | the console connect route writes the key to the vault and points the default profile at the OpenAI-compatible provider; the next chat is served without restart. The provider was synthetic/loopback, not a vendor account (`model-connection.integration.test.ts`, `scripts/model-connection-ui.e2e.mjs`) |
+| Upstream incompatible version blocked by contract tests    | passed in tests     | `packages/models/src/failover.test.ts`, capability contract suites, creator sandbox                                                                                                                                                                                                                        |
+| Historical archive unaffected                              | passed structurally | events are immutable; provider swap does not rewrite history                                                                                                                                                                                                                                               |
 
 ## §52.9 New region creation drill
 
@@ -86,13 +87,19 @@ production deployment at `world_harness` with migration `0001` applied.
 
 ## §52.10 Acceptance report
 
-- Automated: `pnpm check` — 63 files / 791 tests (alerts, data-governance, semantic components,
-  region presence, task creation, agent definition lifecycle, approval revoke and observation
-  freshness cases included).
+- Automated: `pnpm check` — **77 files / 857 tests** (alerts, data-governance, semantic components,
+  region presence, task creation, agent definition lifecycle, approval revoke, observation
+  freshness and model connection cases included).
 - Clean DB: 66 tables / 97 unique indexes / 62 CHECK; re-run refused.
-- Production: migration 0001 applied, service active, public health 200, both Playwright e2e passed.
-- **Not run / external-unverified**: real model key, real RSS feed, real SSH server control,
-  physical phone/ADB, S3 artifact store, full restore drill, independent penetration test.
+- Production: migrations through 0007 applied, service active, public health 200, 17 current regions
+  seeded, deployed console shows 17 active template cards and the model connection panel, and a
+  synthetic provider served an agent reply. Browser evidence:
+  `docs/evidence/region-directory-1280x800.png`,
+  `docs/evidence/model-connection-e2e-1280x800.png`,
+  `docs/evidence/model-connection-chat-1280x800.png`.
+- **Not run / external-unverified**: a real external model vendor account, real RSS feed, real SSH
+  server control, physical phone/ADB, S3 artifact store, full restore drill, independent penetration
+  test.
 - Known deviations are listed in `docs/execution-records/2026-12-02-spec-audit.md` and in the
   §51/§52 notes above; they are not counted as passes.
 
@@ -117,4 +124,6 @@ verification, etc.).
 - `docs/execution-records/2026-12-02-stages-0-12.md`
 - `docs/execution-records/2026-12-02-acceptance-closure.md`
 - `docs/execution-records/2026-12-02-spec-audit.md`
+- `docs/execution-records/2026-12-04-takeover-closure.md`
+- `docs/execution-records/2026-12-04-region-catalogue-model-connection.md`
 - This manual adds the final-acceptance status; it does not replace the per-stage records.

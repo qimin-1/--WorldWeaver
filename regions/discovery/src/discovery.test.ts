@@ -22,20 +22,42 @@ import {
   rejectProposal,
   validateRepoUrl,
 } from './proposal.js';
-import { DISCOVERY_DIMENSIONS, ScoringError, scoreCandidate } from './scoring.js';
+import {
+  DISCOVERY_DIMENSIONS,
+  ScoringError,
+  scoreCandidate,
+  type DimensionAssessment,
+  type DimensionKey,
+} from './scoring.js';
+import { saveDiscoveryQuery } from './query.js';
+import {
+  evaluateRepository,
+  searchDiscoveryQuery,
+  searchAndEvaluateDiscoveryQuery,
+} from './evaluate.js';
+import type { ProjectSearcher } from './project-search.js';
+import type { RepositoryReader } from './repository-reader.js';
 
 const TEST_URL = process.env.WH_TEST_DATABASE_URL;
 const hasTestDatabase = typeof TEST_URL === 'string' && TEST_URL.length > 0;
 
-const goodDimensions = {
-  goal_fit: { score: 5, evidence: 'https://github.com/acme/tool#readme' },
-  maintenance: { score: 4, evidence: 'commit:9f2c1a7' },
-  license: { score: 5, evidence: 'license:Apache-2.0' },
-  interface: { score: 4, evidence: 'https://github.com/acme/tool#cli' },
-  resource_fit: { score: 4, evidence: 'tag:v1.2.0' },
-  data_risk: { score: 1, evidence: 'https://github.com/acme/tool#security' },
-  overlap: { score: 0, evidence: 'issue:12' },
-} as const;
+const goodDimensions = Object.fromEntries(
+  Object.entries({
+    goal_fit: { score: 5, evidence: 'https://github.com/acme/tool#readme' },
+    maintenance: { score: 4, evidence: 'commit:9f2c1a7' },
+    release: { score: 4, evidence: 'tag:v1.2.0' },
+    community: { score: 3, evidence: 'https://github.com/acme/tool' },
+    license: { score: 5, evidence: 'license:Apache-2.0' },
+    security: { score: 2, evidence: 'https://github.com/acme/tool/security' },
+    dependency: { score: 4, evidence: 'https://github.com/acme/tool#install' },
+    interface: { score: 4, evidence: 'https://github.com/acme/tool#cli' },
+    resource_fit: { score: 4, evidence: 'tag:v1.2.0' },
+    data_risk: { score: 1, evidence: 'https://github.com/acme/tool#security' },
+    overlap: { score: 0, evidence: 'issue:12' },
+    adaptation_cost: { score: 2, evidence: 'https://github.com/acme/tool#adapter' },
+    replica_cost: { score: 4, evidence: 'https://github.com/acme/tool#scope' },
+  }).map(([key, value]) => [key, { ...value, collectedAt: '2026-12-03T00:00:00.000Z' }]),
+) as Record<DimensionKey, DimensionAssessment>;
 
 describe('scoring', () => {
   it('refuses a missing dimension instead of treating it as zero', () => {
@@ -45,7 +67,10 @@ describe('scoring', () => {
   });
 
   it('refuses a dimension without a citation', () => {
-    const bad = { ...goodDimensions, license: { score: 5, evidence: 'looks fine to me' } };
+    const bad = {
+      ...goodDimensions,
+      license: { score: 5, evidence: 'looks fine to me', collectedAt: '2026-12-03T00:00:00.000Z' },
+    };
     expect(() => scoreCandidate(bad)).toThrow(/needs a citation/);
   });
 
@@ -53,11 +78,55 @@ describe('scoring', () => {
     const lowRisk = scoreCandidate(goodDimensions);
     const highRisk = scoreCandidate({
       ...goodDimensions,
-      data_risk: { score: 5, evidence: 'https://github.com/acme/tool#privacy' },
+      data_risk: {
+        score: 5,
+        evidence: 'https://github.com/acme/tool#privacy',
+        collectedAt: '2026-12-03T00:00:00.000Z',
+      },
     });
     expect(highRisk.score).toBeLessThan(lowRisk.score);
     // One dimension flipping from 1 to 5 costs 2 * weight = 20 points at weight 10.
     expect(lowRisk.score - highRisk.score).toBe(8);
+  });
+
+  it('keeps unknown dimensions unscored and discloses evidence coverage', () => {
+    const score = scoreCandidate({
+      ...goodDimensions,
+      resource_fit: {
+        score: null,
+        status: 'unknown',
+        evidence: 'https://github.com/acme/tool#readme',
+        collectedAt: '2026-12-03T00:00:00.000Z',
+        detail: 'not benchmarked',
+      },
+    });
+    expect(score.coverage).toBe(95);
+    expect(score.breakdown.find((item) => item.key === 'resource_fit')).toMatchObject({
+      status: 'unknown',
+      score: null,
+      points: null,
+    });
+    expect(score.score).toBe(Math.round(((80 - 4) / 95) * 100));
+    expect(() =>
+      scoreCandidate({
+        ...goodDimensions,
+        security: {
+          score: 3,
+          status: 'unknown',
+          evidence: 'https://github.com/acme/tool',
+          collectedAt: '2026-12-03T00:00:00.000Z',
+        },
+      }),
+    ).toThrow(/null score/);
+  });
+
+  it('requires an actual evidence collection timestamp', () => {
+    expect(() =>
+      scoreCandidate({
+        ...goodDimensions,
+        license: { ...goodDimensions.license, collectedAt: 'not-a-date' },
+      }),
+    ).toThrow(/collection timestamp/);
   });
 
   it('sums to 100 at best scores and 0 at worst', () => {
@@ -71,6 +140,7 @@ describe('scoring', () => {
                 ? 0
                 : 5,
             evidence: 'https://github.com/acme/tool',
+            collectedAt: '2026-12-03T00:00:00.000Z',
           },
         ]),
       ),
@@ -163,8 +233,8 @@ describe.skipIf(!hasTestDatabase)('discovery persistence (§22.3)', () => {
 
   it('stores a scored proposal with its evidence and lists it by score', async () => {
     const proposal = await db.transaction(async (tx) => createProposal(tx, input()));
-    expect(proposal.score).toBeGreaterThan(80);
-    expect(proposal.breakdown).toHaveLength(7);
+    expect(proposal.score).toBe(80);
+    expect(proposal.breakdown).toHaveLength(13);
 
     const listed = await listProposals(db, tenantId);
     expect(listed).toHaveLength(1);
@@ -174,7 +244,11 @@ describe.skipIf(!hasTestDatabase)('discovery persistence (§22.3)', () => {
   it('refuses news coverage as evidence', async () => {
     const dimensions = {
       ...goodDimensions,
-      maintenance: { score: 4, evidence: 'https://news.example.invalid/acme-raised-funding' },
+      maintenance: {
+        ...goodDimensions.maintenance,
+        score: 4,
+        evidence: 'https://news.example.invalid/acme-raised-funding',
+      },
     };
     await expect(
       db.transaction(async (tx) => createProposal(tx, input({ dimensions }))),
@@ -207,5 +281,158 @@ describe.skipIf(!hasTestDatabase)('discovery persistence (§22.3)', () => {
         approveProposal(tx, { tenantId, proposalId: created.proposal_id, approvedBy: 'user-1' }),
       ),
     ).rejects.toThrow(/proposal is rejected/);
+  });
+
+  it('saves a query, reads evidence, scores all dimensions and deduplicates a candidate', async () => {
+    const query = await db.transaction(async (tx) =>
+      saveDiscoveryQuery(tx, {
+        tenantId,
+        name: 'RPC coding runtime',
+        goal: 'A coding agent runtime with RPC SDK and isolated workspace',
+        topics: ['coding', 'agent'],
+        techStack: ['TypeScript'],
+        licensePreference: ['MIT'],
+      }),
+    );
+    const reader: RepositoryReader = {
+      read: async (repoUrl) => ({
+        name: 'acme/rpc-agent',
+        repoUrl,
+        canonicalRepoUrl: repoUrl,
+        revision: 'fb0fe823539f6d04850f6e34748c01f01f212e1f',
+        release: 'v1.7.0',
+        license: 'MIT',
+        description: 'A minimal coding agent with RPC and SDK interfaces.',
+        stars: 1200,
+        openIssues: 3,
+        pushedAt: new Date().toISOString(),
+        archived: false,
+        readme:
+          'Minimal Node.js 22 coding agent. RPC CLI SDK. package-lock.json. Container sandbox permissions credentials network.',
+        licenseText: 'MIT License '.repeat(20),
+        packageManifest: '{"name":"acme/rpc-agent"}',
+        evidence: [repoUrl, `${repoUrl}/blob/main/README.md`, `${repoUrl}/blob/main/LICENSE`],
+        source: 'github',
+        collectedAt: '2026-12-03T00:00:00.000Z',
+      }),
+    };
+    const first = await evaluateRepository(db, reader, {
+      tenantId,
+      queryId: query.query_id,
+      repoUrl: 'https://github.com/acme/rpc-agent',
+    });
+    await evaluateRepository(db, reader, {
+      tenantId,
+      queryId: query.query_id,
+      repoUrl: 'https://github.com/acme/rpc-agent',
+    });
+    expect(first.proposal.breakdown).toHaveLength(13);
+    expect(first.proposal.unknowns.length).toBeGreaterThan(0);
+    expect(first.proposal.recommendation).toBe('needs_adapter');
+    expect(await db.select().from(tables.discoveryCandidates)).toHaveLength(1);
+  });
+
+  it('actively searches, deduplicates cross-source leads and evaluates without caller scores', async () => {
+    const query = await db.transaction(async (tx) =>
+      saveDiscoveryQuery(tx, {
+        tenantId,
+        name: 'Active project search',
+        goal: 'coding agent RPC isolated workspace',
+        topics: ['coding', 'agent'],
+        techStack: ['TypeScript'],
+        sources: ['github', 'npm'],
+        exclusions: ['private repository'],
+      }),
+    );
+    const searcher: ProjectSearcher = {
+      search: async (input) => {
+        expect(input.sources).toEqual(['github', 'npm']);
+        return [
+          {
+            name: 'acme/rpc-agent',
+            repoUrl: 'https://github.com/acme/rpc-agent',
+            canonicalRepoUrl: 'https://github.com/acme/rpc-agent',
+            description: 'RPC agent',
+            source: 'github',
+            evidence: 'query:github-search',
+          },
+          {
+            name: 'rpc-agent',
+            repoUrl: 'https://github.com/acme/rpc-agent',
+            canonicalRepoUrl: 'https://github.com/acme/rpc-agent',
+            description: 'npm package',
+            source: 'npm',
+            evidence: 'query:npm-search',
+          },
+          {
+            name: 'acme/other',
+            repoUrl: 'https://github.com/acme/other',
+            canonicalRepoUrl: 'https://github.com/acme/other',
+            description: 'Other agent',
+            source: 'github',
+            evidence: 'query:github-search-2',
+          },
+        ];
+      },
+    };
+    const search = await searchDiscoveryQuery(db, searcher, {
+      tenantId,
+      queryId: query.query_id,
+    });
+    const candidates = search.candidates;
+    expect(candidates).toHaveLength(2);
+    expect(candidates.find((item) => item.name === 'acme/rpc-agent')?.source_evidence).toEqual([
+      'query:github-search',
+      'query:npm-search',
+    ]);
+    const reader: RepositoryReader = {
+      read: async (repoUrl) => ({
+        name: repoUrl.split('/').slice(-2).join('/'),
+        repoUrl,
+        canonicalRepoUrl: repoUrl,
+        revision: 'fb0fe823539f6d04850f6e34748c01f01f212e1f',
+        release: 'v1.7.0',
+        license: 'MIT',
+        description: 'A minimal coding agent with RPC and SDK interfaces.',
+        stars: 1200,
+        openIssues: 3,
+        pushedAt: new Date().toISOString(),
+        archived: false,
+        readme:
+          'Minimal Node.js 22 coding agent. RPC CLI SDK. package-lock.json. Container sandbox credentials network.',
+        licenseText: 'MIT License '.repeat(20),
+        packageManifest: '{"name":"rpc-agent"}',
+        evidence: [repoUrl, `${repoUrl}/blob/main/README.md`, `${repoUrl}/blob/main/LICENSE`],
+        source: 'github',
+        collectedAt: '2026-12-03T00:00:00.000Z',
+      }),
+    };
+    const result = await searchAndEvaluateDiscoveryQuery(db, searcher, reader, {
+      tenantId,
+      queryId: query.query_id,
+    });
+    expect(result.proposals).toHaveLength(2);
+    expect(
+      result.proposals[0]!.breakdown.every(
+        (item) => item.collectedAt === '2026-12-03T00:00:00.000Z',
+      ),
+    ).toBe(true);
+    expect(
+      result.proposals[0]!.breakdown.filter((item) => item.status === 'unknown').map(
+        (item) => item.key,
+      ),
+    ).toEqual(['resource_fit', 'data_risk', 'replica_cost']);
+    expect(result.proposals[0]!.coverage).toBe(83);
+    const persisted = await db.select().from(tables.discoveryCandidates);
+    const rpcCandidate = persisted.find(
+      (item) => item.canonicalRepoUrl === 'https://github.com/acme/rpc-agent',
+    );
+    expect(rpcCandidate?.sourceEvidence).toEqual(
+      expect.arrayContaining([
+        'query:github-search',
+        'query:npm-search',
+        'https://github.com/acme/rpc-agent',
+      ]),
+    );
   });
 });

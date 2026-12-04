@@ -36,9 +36,14 @@ export {
   type RequestMigrationInput,
 } from './migration.js';
 
+export { updateRegionConfiguration, type RegionConfigurationPatch } from './configuration.js';
+
 export {
   REGION_TEMPLATES,
+  CURRENT_REGION_TEMPLATES,
+  RETAINED_REGION_TEMPLATES,
   validateRegionTemplates,
   findRegionTemplate,
   type RegionTemplate,
 } from './templates.js';
+export { CORE_REGION_SEEDS, type CoreRegionKind, type CoreRegionSeed } from './core-regions.js';

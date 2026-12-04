@@ -25,6 +25,7 @@
     "@world-harness/protocol": "workspace:*",
     "@world-harness/regions": "workspace:*",
     "@world-harness/region-discovery": "workspace:*",
+    "@world-harness/region-replica": "workspace:*",
     "@world-harness/region-news": "workspace:*",
     "@world-harness/region-optimization": "workspace:*",
     "@world-harness/region-creator": "workspace:*",

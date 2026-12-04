@@ -7,7 +7,7 @@
  * Reporting `unknown` is deliberate: a fabricated `ok` is worse than an explicit gap.
  */
 
-import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm';
 
 import { tables, type Db, type Tx } from '@world-harness/events';
 
@@ -25,6 +25,92 @@ export interface DailyCheckReport {
   readonly generated_at: string;
   readonly checks: readonly DailyCheck[];
   readonly summary: { readonly ok: number; readonly warn: number; readonly unknown: number };
+}
+
+export interface WeeklyCheckReport {
+  readonly tenant_id: string;
+  readonly since: string;
+  readonly failure_leaders: readonly { capability: string; failures: number }[];
+  readonly retries: number;
+  readonly user_feedback: number;
+  readonly stale_knowledge: number;
+  readonly stale_secret_grants: number;
+  readonly dependency_advisories: 'unknown_external_check';
+}
+
+/** Weekly deterministic review facts (§47.2); dependency advisories stay explicitly external. */
+export async function runWeeklyCheck(
+  db: Db | Tx,
+  tenantId: string,
+  nowMs: number = Date.now(),
+): Promise<WeeklyCheckReport> {
+  const since = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
+  const failures = await db
+    .select({
+      capability: tables.capabilities.name,
+      failures: sql<string>`count(*)`,
+    })
+    .from(tables.toolOperations)
+    .innerJoin(tables.capabilities, eq(tables.toolOperations.capabilityId, tables.capabilities.id))
+    .where(
+      and(
+        eq(tables.toolOperations.tenantId, tenantId),
+        eq(tables.toolOperations.status, 'failed'),
+        sql`${tables.toolOperations.createdAt} >= ${since}`,
+      ),
+    )
+    .groupBy(tables.capabilities.name)
+    .orderBy(desc(sql`count(*)`), tables.capabilities.name)
+    .limit(10);
+  const [retryRows] = await db
+    .select({ value: sql<string>`count(*)` })
+    .from(tables.taskAttempts)
+    .where(
+      and(
+        eq(tables.taskAttempts.tenantId, tenantId),
+        sql`${tables.taskAttempts.attemptNo} > 1`,
+        sql`${tables.taskAttempts.createdAt} >= ${since}`,
+      ),
+    );
+  const [feedbackRows] = await db
+    .select({ value: sql<string>`count(*)` })
+    .from(tables.feedback)
+    .where(
+      and(eq(tables.feedback.tenantId, tenantId), sql`${tables.feedback.createdAt} >= ${since}`),
+    );
+  const [knowledgeRows] = await db
+    .select({ value: sql<string>`count(*)` })
+    .from(tables.knowledgeItems)
+    .where(
+      and(
+        eq(tables.knowledgeItems.tenantId, tenantId),
+        sql`${tables.knowledgeItems.status} = 'published'`,
+        sql`${tables.knowledgeItems.reviewDueAt} is not null`,
+        lt(tables.knowledgeItems.reviewDueAt, new Date(nowMs)),
+      ),
+    );
+  const [grantRows] = await db
+    .select({ value: sql<string>`count(*)` })
+    .from(tables.secretGrants)
+    .where(
+      and(
+        eq(tables.secretGrants.tenantId, tenantId),
+        lt(tables.secretGrants.expiresAt, new Date(nowMs)),
+      ),
+    );
+  return {
+    tenant_id: tenantId,
+    since: since.toISOString(),
+    failure_leaders: failures.map((row) => ({
+      capability: row.capability,
+      failures: Number(row.failures),
+    })),
+    retries: Number(retryRows?.value ?? 0),
+    user_feedback: Number(feedbackRows?.value ?? 0),
+    stale_knowledge: Number(knowledgeRows?.value ?? 0),
+    stale_secret_grants: Number(grantRows?.value ?? 0),
+    dependency_advisories: 'unknown_external_check',
+  };
 }
 
 export async function runDailyCheck(

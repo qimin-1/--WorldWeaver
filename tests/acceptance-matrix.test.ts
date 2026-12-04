@@ -123,6 +123,24 @@ describe('acceptance matrix (§44)', () => {
     expect(missing).toEqual([]);
   });
 
+  it('requires current evidence paths instead of the superseded manual-score demo', () => {
+    expect(markdown).toContain('Active public project discovery');
+    expect(markdown).toContain('Evidence time and unknown semantics');
+    expect(markdown).toContain('Central Pi operation persistence');
+    expect(markdown).toContain('restricted Node processes');
+    expect(markdown).not.toContain('score 79, four explicit unknowns');
+
+    const workPanel = readFileSync(join(ROOT, 'apps/web/src/components/WorkPanel.vue'), 'utf8');
+    expect(workPanel).not.toContain("'news'");
+    expect(workPanel).not.toContain("'domains'");
+    expect(workPanel).toContain('搜索并评估');
+    expect(workPanel).toContain('proposal.coverage');
+
+    const server = readFileSync(join(ROOT, 'apps/server/src/main.ts'), 'utf8');
+    expect(server).not.toContain("}>('/api/v1/discovery/proposals', async");
+    expect(server).toContain('/api/v1/discovery/queries/:id/search');
+  });
+
   it('does not claim verification for the externally unverified items', () => {
     // The prose section must exist and mention the three genuinely external capabilities.
     const external = markdown.split('## External items that stay unverified')[1] ?? '';

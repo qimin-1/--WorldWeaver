@@ -85,6 +85,43 @@ async function appendTaskEvent(
   );
 }
 
+/**
+ * Pick the next queued task using priority plus a five-minute ageing step (§10.6).
+ * `FOR UPDATE SKIP LOCKED` prevents two workers selecting the same row.
+ */
+export async function nextQueuedTaskId(
+  tx: Tx,
+  input: { readonly tenantId: string; readonly nowMs?: number },
+): Promise<string | null> {
+  const now = new Date(input.nowMs ?? Date.now());
+  const rows = await tx
+    .select({ id: tables.tasks.id })
+    .from(tables.tasks)
+    .where(
+      and(
+        eq(tables.tasks.tenantId, input.tenantId),
+        inArray(tables.tasks.status, ['queued', 'retry_wait']),
+      ),
+    )
+    .orderBy(
+      sql`(${tables.tasks.priority} + floor(extract(epoch from (${now}::timestamptz - coalesce(${tables.tasks.queuedAt}, ${tables.tasks.createdAt}))) / 300)) desc`,
+      asc(tables.tasks.queuedAt),
+      asc(tables.tasks.id),
+    )
+    .limit(1)
+    .for('update', { skipLocked: true });
+  return rows[0]?.id ?? null;
+}
+
+/** Admit the next fair candidate; null means the queue is empty. */
+export async function admitNextTask(
+  tx: Tx,
+  input: { readonly tenantId: string; readonly nowMs?: number },
+): Promise<AdmissionDecision | null> {
+  const taskId = await nextQueuedTaskId(tx, input);
+  return taskId === null ? null : admitTask(tx, { ...input, taskId });
+}
+
 /** Admit one queued task, or explain deterministically why it cannot start. */
 export async function admitTask(
   tx: Tx,

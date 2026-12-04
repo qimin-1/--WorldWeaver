@@ -16,6 +16,7 @@ import { Pool } from 'pg';
 import { EventStore, createDb, publishBatch, tables } from '@world-harness/events';
 import { hashPassword } from '@world-harness/identity';
 import { newId } from '@world-harness/protocol';
+import { CORE_REGION_SEEDS } from '@world-harness/regions';
 
 const url = process.env['WH_DB_URL'];
 const password = process.env['WH_SEED_PASSWORD'];
@@ -64,14 +65,24 @@ async function main(): Promise<void> {
   const tenantId = tenant.id;
 
   // --- regions --------------------------------------------------------------
-  const regionSpecs = [
-    { slug: 'coding-primary', name: '编码工作区', kind: 'service', health: 'healthy' },
-    { slug: 'server-prod', name: '服务机房', kind: 'service', health: 'healthy' },
-    { slug: 'phone-main', name: '手机桥接', kind: 'device', health: 'degraded' },
-  ] as const;
+  // Every current template becomes one core region instance. The three original operational
+  // regions keep their hand-written slugs and health; the rest start degraded because no provider
+  // bundle has been attached yet.
+  const seedHealth: Readonly<Record<string, 'healthy' | 'degraded'>> = {
+    'coding-primary': 'healthy',
+    'server-prod': 'healthy',
+    'phone-main': 'degraded',
+  };
+  const regionSpecs = CORE_REGION_SEEDS.map((seed) => ({
+    slug: seed.slug,
+    name: seed.displayName,
+    kind: seed.kind,
+    health: seedHealth[seed.slug] ?? ('degraded' as const),
+  }));
 
   const existingRegions = await db.select().from(tables.regions);
   const regionIds: string[] = [];
+  const regionIdBySlug = new Map<string, string>();
 
   for (const spec of regionSpecs) {
     const found = existingRegions.find(
@@ -79,6 +90,7 @@ async function main(): Promise<void> {
     );
     if (found !== undefined) {
       regionIds.push(found.id);
+      regionIdBySlug.set(spec.slug, found.id);
       continue;
     }
     const id = newId();
@@ -94,25 +106,38 @@ async function main(): Promise<void> {
       health: spec.health,
     });
     regionIds.push(id);
+    regionIdBySlug.set(spec.slug, id);
   }
 
   // --- agents ---------------------------------------------------------------
   const agentSpecs = [
-    { slug: 'worker-coding', name: '编码助手', role: 'worker', status: 'executing', region: 0 },
+    {
+      slug: 'worker-coding',
+      name: '编码助手',
+      role: 'worker',
+      status: 'executing',
+      region: 'coding-primary',
+    },
     {
       slug: 'worker-server',
       name: '运维值守',
       role: 'worker',
       status: 'reasoning',
-      region: 1,
+      region: 'server-prod',
     },
-    { slug: 'observer-watch', name: '观察员', role: 'observer', status: 'idle', region: 2 },
+    {
+      slug: 'observer-watch',
+      name: '观察员',
+      role: 'observer',
+      status: 'idle',
+      region: 'environmental-perception',
+    },
     {
       slug: 'manager-general',
       name: '管家',
       role: 'general_manager',
       status: 'sleeping',
-      region: null,
+      region: 'central-management',
     },
   ] as const;
 
@@ -139,7 +164,7 @@ async function main(): Promise<void> {
         versionNo: 1,
         tenantId,
         role: spec.role,
-        definition: { display_name: spec.name, model_policy: { profile_ref: 'dev-profile' } },
+        definition: { display_name: spec.name, model_policy: { profile_ref: 'default' } },
         publishedAt: new Date(),
         publishedBy: 'seed',
       });
@@ -161,7 +186,7 @@ async function main(): Promise<void> {
       definitionVersion: 1,
       status: spec.status,
       currentTaskId: null,
-      currentRegionId: spec.region === null ? null : regionIds[spec.region]!,
+      currentRegionId: spec.region === null ? null : regionIdBySlug.get(spec.region)!,
       lastHeartbeatAt: new Date(),
       lastProgressAt: spec.status === 'executing' ? new Date() : new Date(Date.now() - 6 * 60_000),
       currentStep: spec.status === 'executing' ? '正在运行测试套件' : null,
@@ -209,7 +234,7 @@ async function main(): Promise<void> {
       tenantId,
       agentInstanceId: instanceIds[0]!,
       taskId: task.id,
-      regionId: regionIds[0]!,
+      regionId: regionIdBySlug.get('coding-primary')!,
       purpose: 'worker',
       status: 'active',
       allowedCapabilities: ['code.task.execute.v1'],
@@ -367,11 +392,11 @@ async function main(): Promise<void> {
         receivedAt: new Date(Date.now() - 40_000),
         recordedAt: new Date(Date.now() - 40_000),
         sourceKind: 'region',
-        sourceId: regionIds[0]!,
+        sourceId: regionIdBySlug.get('coding-primary')!,
         subjectKind: 'task',
         subjectId: task.id,
         taskId: task.id,
-        regionId: regionIds[0]!,
+        regionId: regionIdBySlug.get('coding-primary')!,
         sensitivity: 'internal',
         data: { capability: 'code.task.execute.v1', provider_status: 'succeeded', evidence: 'E1' },
       },
@@ -383,8 +408,13 @@ async function main(): Promise<void> {
   const hasOpen = approvals.some(
     (row) => row.tenantId === tenantId && row.status === 'awaiting_user',
   );
+  // The fixed attempt key is stable across re-runs. Even after a human approved it, inserting a
+  // second approval for the same attempt would violate the one-open-approval guarantee.
+  const hasDevApproval = approvals.some(
+    (row) => row.tenantId === tenantId && row.taskAttemptId === 'attempt-dev',
+  );
 
-  if (!hasOpen) {
+  if (!hasOpen && !hasDevApproval) {
     await db.insert(tables.approvals).values({
       id: newId(),
       tenantId,

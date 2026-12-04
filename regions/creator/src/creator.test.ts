@@ -348,11 +348,46 @@ describe.skipIf(!hasTestDatabase)('region creation pipeline (§22.2)', () => {
       activate(tx, { tenantId, blueprintId: blueprint.blueprint_id }),
     );
     expect(active.blueprint.status).toBe('active');
+    expect(active.region_id).not.toBeNull();
+    const [createdRegion] = await db
+      .select()
+      .from(tables.regions)
+      .where(eq(tables.regions.id, active.region_id!));
+    expect(createdRegion).toMatchObject({
+      slug: blueprint.slug,
+      actualState: 'active',
+      health: 'degraded',
+    });
+    const [deployment] = await db
+      .select()
+      .from(tables.regionDeployments)
+      .where(eq(tables.regionDeployments.regionId, active.region_id!));
+    expect(deployment).toMatchObject({ runtimeKind: 'simulation', status: 'degraded' });
+    const [provider] = await db
+      .select()
+      .from(tables.providers)
+      .where(eq(tables.providers.regionId, active.region_id!));
+    expect(provider).toMatchObject({ artifactDigest: pkg.digest, enabled: true });
+    const [capability] = await db
+      .select()
+      .from(tables.capabilities)
+      .where(eq(tables.capabilities.name, 'demo.items.read.v1'));
+    expect(capability).toMatchObject({ riskLevel: 'R0', readOnly: true });
 
     const retired = await db.transaction(async (tx) =>
       retire(tx, { tenantId, blueprintId: blueprint.blueprint_id }),
     );
     expect(retired.status).toBe('retired');
+    const [retiredRegion] = await db
+      .select()
+      .from(tables.regions)
+      .where(eq(tables.regions.id, active.region_id!));
+    expect(retiredRegion).toMatchObject({ actualState: 'retired', desiredState: 'retired' });
+    const [disabledProvider] = await db
+      .select()
+      .from(tables.providers)
+      .where(eq(tables.providers.regionId, active.region_id!));
+    expect(disabledProvider?.enabled).toBe(false);
 
     const rows = await listBlueprints(db, tenantId);
     expect(rows[0]!.status).toBe('retired');
@@ -369,6 +404,19 @@ describe.skipIf(!hasTestDatabase)('region creation pipeline (§22.2)', () => {
         }),
       ),
     ).rejects.toThrow(/no adapter named "news"/);
+  });
+
+  it('refuses a template placeholder adapter instead of pretending a provider exists', async () => {
+    const blueprint = await approvedBlueprint();
+    await expect(
+      db.transaction(async (tx) =>
+        generatePackage(tx, {
+          tenantId,
+          blueprintId: blueprint.blueprint_id,
+          adapters: [{ name: 'demo', source: '模板占位：演示信息流 尚未绑定适配器' }],
+        }),
+      ),
+    ).rejects.toThrow(/template placeholder/);
   });
 
   it('fails the sandbox when an adapter escapes a fault instead of mapping it', async () => {

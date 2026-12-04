@@ -19,7 +19,13 @@ import { and, desc, eq } from 'drizzle-orm';
 import { ProtocolError, newId } from '@world-harness/protocol';
 import { tables, type Db, type Tx } from '@world-harness/events';
 
-import { scoreCandidate, type CandidateScore, type DimensionKey } from './scoring.js';
+import {
+  DISCOVERY_DIMENSIONS,
+  scoreCandidate,
+  type CandidateScore,
+  type DimensionAssessment,
+  type DimensionKey,
+} from './scoring.js';
 
 /** The closed capability set of the discovery region (§49.14). */
 export const DISCOVERY_CAPABILITIES = [
@@ -46,16 +52,27 @@ export function assertDiscoveryCapability(
 
 export interface ProposalInput {
   readonly tenantId: string;
+  readonly queryId?: string;
+  readonly requirementVersion?: string;
+  readonly weightVersion?: string;
   readonly name: string;
   readonly repoUrl: string;
   readonly version?: string;
   readonly license?: string;
   readonly summary: string;
-  readonly dimensions: Partial<Record<DimensionKey, { score: number; evidence: string }>>;
+  readonly dimensions: Partial<Record<DimensionKey, DimensionAssessment>>;
   readonly risks?: readonly string[];
   readonly capabilities?: readonly string[];
   readonly effortEstimate?: string;
   readonly alternatives?: readonly { readonly name: string; readonly repoUrl: string }[];
+  readonly unknowns?: readonly string[];
+  readonly matchDetails?: readonly {
+    readonly requirement: string;
+    readonly outcome: string;
+    readonly evidence: string;
+  }[];
+  readonly recommendation?: 'direct' | 'needs_adapter' | 'partial' | 'replica';
+  readonly replicaRecommendation?: string;
   /** Where the candidate came from. A news item may raise it; it cannot be the evidence. */
   readonly raisedBy?: { readonly kind: 'news' | 'user' | 'agent'; readonly ref: string };
 }
@@ -86,17 +103,25 @@ function assertEvidenceIsNotNews(evidence: string): void {
 
 export interface ProposalView {
   readonly proposal_id: string;
+  readonly query_id: string | null;
+  readonly requirement_version: string;
+  readonly weight_version: string;
   readonly name: string;
   readonly repo_url: string;
   readonly version: string | null;
   readonly license: string | null;
   readonly summary: string;
   readonly score: number;
+  readonly coverage: number;
   readonly breakdown: CandidateScore['breakdown'];
   readonly risks: readonly string[];
   readonly capabilities: readonly string[];
   readonly effort_estimate: string | null;
   readonly alternatives: readonly { name: string; repoUrl: string }[];
+  readonly unknowns: readonly string[];
+  readonly match_details: readonly { requirement: string; outcome: string; evidence: string }[];
+  readonly recommendation: string;
+  readonly replica_recommendation: string | null;
   readonly status: string;
   readonly created_at: string;
 }
@@ -115,6 +140,9 @@ export async function createProposal(tx: Tx, input: ProposalInput): Promise<Prop
     .values({
       id: newId(),
       tenantId: input.tenantId,
+      queryId: input.queryId ?? null,
+      requirementVersion: input.requirementVersion ?? 'manual-v1',
+      weightVersion: input.weightVersion ?? 'discovery-v2',
       name: input.name,
       repoUrl: input.repoUrl.trim(),
       version: input.version ?? null,
@@ -125,11 +153,17 @@ export async function createProposal(tx: Tx, input: ProposalInput): Promise<Prop
       evidence: scored.breakdown.map((item) => ({
         dimension: item.key,
         evidence: item.evidence,
+        collected_at: item.collectedAt,
+        status: item.status,
       })),
       risks: [...(input.risks ?? [])],
       capabilities: [...(input.capabilities ?? [])],
       effortEstimate: input.effortEstimate ?? null,
       alternatives: [...(input.alternatives ?? [])],
+      unknowns: [...(input.unknowns ?? [])],
+      matchDetails: [...(input.matchDetails ?? [])],
+      recommendation: input.recommendation ?? 'needs_adapter',
+      replicaRecommendation: input.replicaRecommendation ?? null,
       status: 'proposed',
     })
     .returning();
@@ -214,21 +248,37 @@ export async function rejectProposal(
 }
 
 function toView(row: typeof tables.projectProposals.$inferSelect): ProposalView {
+  const breakdown = row.dimensions as CandidateScore['breakdown'];
+  const coverage = breakdown.reduce(
+    (total, item) =>
+      total + (item.status === 'unknown' ? 0 : DISCOVERY_DIMENSIONS[item.key].weight),
+    0,
+  );
   return {
     proposal_id: row.id,
+    query_id: row.queryId,
+    requirement_version: row.requirementVersion,
+    weight_version: row.weightVersion,
     name: row.name,
     repo_url: row.repoUrl,
     version: row.version,
     license: row.license,
     summary: row.summary,
     score: row.score,
-    breakdown: row.dimensions as CandidateScore['breakdown'],
+    coverage,
+    breakdown,
     risks: Array.isArray(row.risks) ? (row.risks as string[]) : [],
     capabilities: Array.isArray(row.capabilities) ? (row.capabilities as string[]) : [],
     effort_estimate: row.effortEstimate,
     alternatives: Array.isArray(row.alternatives)
       ? (row.alternatives as { name: string; repoUrl: string }[])
       : [],
+    unknowns: Array.isArray(row.unknowns) ? (row.unknowns as string[]) : [],
+    match_details: Array.isArray(row.matchDetails)
+      ? (row.matchDetails as ProposalView['match_details'])
+      : [],
+    recommendation: row.recommendation,
+    replica_recommendation: row.replicaRecommendation,
     status: row.status,
     created_at: row.createdAt.toISOString(),
   };

@@ -9,7 +9,7 @@
  *  - **collection is labelled** — every payload in this build comes from the simulated connector and
  *    says so, because no phone is attached to this server.
  */
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiFailure, api, type AuthorisationView, type DeviceView } from '../api.js';
 import { humanError, label } from '../labels.js';
@@ -25,11 +25,14 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
   clipboard: '剪贴板',
 };
 
+const state = worldStore.state;
 const devices = ref<DeviceView[]>([]);
 const grants = ref<Record<string, AuthorisationView[]>>({});
 const busy = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
+const canOperate = computed(() => state.user?.role === 'owner' || state.user?.role === 'operator');
+const canRevoke = computed(() => state.user?.role === 'owner');
 
 async function guard(action: () => Promise<void>): Promise<void> {
   busy.value = true;
@@ -89,11 +92,25 @@ async function collect(device: DeviceView, source: string): Promise<void> {
   });
 }
 
+async function revoke(device: DeviceView): Promise<void> {
+  if (!window.confirm(`确认撤销 ${device.name}？新采集会立即停止，历史档案保留。`)) return;
+  await guard(async () => {
+    await api.revokeDevice(device.device_id);
+    notice.value = `${device.name} 已撤销。`;
+    await load();
+    await worldStore.refresh();
+  });
+}
+
 function grantedFor(deviceId: string, source: string): boolean {
   return (grants.value[deviceId] ?? []).some((grant) => grant.source === source && grant.granted);
 }
 
 onMounted(() => void guard(load));
+watch(
+  () => worldStore.state.view?.as_of_sequence,
+  () => void guard(load),
+);
 </script>
 
 <template>
@@ -109,7 +126,9 @@ onMounted(() => void guard(load));
     </header>
 
     <div class="actions">
-      <button class="primary" :disabled="busy" @click="register">注册演示手机</button>
+      <button v-if="canOperate" class="primary" :disabled="busy" @click="register">
+        注册演示手机
+      </button>
     </div>
 
     <p v-if="devices.length === 0" class="dim empty">
@@ -123,15 +142,31 @@ onMounted(() => void guard(load));
         <span class="chip" :class="device.status === 'active' ? 'ok' : 'bad'">{{
           label(device.status)
         }}</span>
+        <button
+          v-if="canRevoke && device.status === 'active'"
+          class="danger small"
+          :disabled="busy || !canOperate || device.status !== 'active'"
+          @click="revoke(device)"
+        >
+          撤销设备
+        </button>
       </div>
 
       <div class="health">
         <span class="chip">应用：{{ label(device.app_health) }}</span>
         <span class="chip">ADB：{{ label(device.adb_health) }}</span>
-        <button class="ghost small" :disabled="busy" @click="setHealth(device, 'app', 'healthy')">
+        <button
+          class="ghost small"
+          :disabled="busy || !canOperate || device.status !== 'active'"
+          @click="setHealth(device, 'app', 'healthy')"
+        >
           应用健康
         </button>
-        <button class="ghost small" :disabled="busy" @click="setHealth(device, 'adb', 'offline')">
+        <button
+          class="ghost small"
+          :disabled="busy || !canOperate || device.status !== 'active'"
+          @click="setHealth(device, 'adb', 'offline')"
+        >
           ADB 离线
         </button>
       </div>
@@ -142,7 +177,7 @@ onMounted(() => void guard(load));
           <input
             type="checkbox"
             :checked="grantedFor(device.device_id, source)"
-            :disabled="busy"
+            :disabled="busy || !canOperate || device.status !== 'active'"
             @change="toggle(device, source, ($event.target as HTMLInputElement).checked)"
           />
           <span>{{ SOURCE_LABELS[source] ?? source }}</span>
@@ -152,14 +187,24 @@ onMounted(() => void guard(load));
       <div class="actions">
         <button
           class="primary small"
-          :disabled="busy || !grantedFor(device.device_id, 'battery')"
+          :disabled="
+            busy ||
+            !canOperate ||
+            device.status !== 'active' ||
+            !grantedFor(device.device_id, 'battery')
+          "
           @click="collect(device, 'battery')"
         >
           采集电池
         </button>
         <button
           class="primary small"
-          :disabled="busy || !grantedFor(device.device_id, 'notifications')"
+          :disabled="
+            busy ||
+            !canOperate ||
+            device.status !== 'active' ||
+            !grantedFor(device.device_id, 'notifications')
+          "
           @click="collect(device, 'notifications')"
         >
           采集通知
@@ -167,7 +212,7 @@ onMounted(() => void guard(load));
       </div>
     </article>
 
-    <p v-if="notice" class="notice-text">{{ notice }}</p>
+    <p v-if="notice" class="notice-text" role="status">{{ notice }}</p>
     <p v-if="error" class="err" role="alert">{{ error }}</p>
   </div>
 </template>

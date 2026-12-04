@@ -98,6 +98,15 @@ const rawSchema = z.object({
 
   WH_DEFAULT_TASK_BUDGET_MINOR: z.coerce.number().int().min(0).default(100),
   WH_ALLOW_EXTERNAL_SENSITIVE_DATA: booleanish,
+  WH_MODEL_PROVIDER_SLUG: z.string().optional(),
+  WH_MODEL_BASE_URL: z.string().optional(),
+  WH_MODEL_API_KEY: z.string().optional(),
+  WH_MODEL_NAME: z.string().optional(),
+  WH_MODEL_MAX_SENSITIVITY: z
+    .enum(['public', 'internal', 'private', 'sensitive', 'secret'])
+    .default('internal'),
+  WH_MODEL_EXTERNAL: booleanishDefaultTrue,
+  WH_MODEL_COST_RANK: z.coerce.number().int().min(0).default(1),
 
   WH_DEFAULT_SESSION_TTL_SECONDS: z.coerce.number().int().min(30).default(900),
   WH_DEFAULT_MAX_OBSERVERS: z.coerce.number().int().min(0).default(10),
@@ -122,6 +131,17 @@ export interface DatabaseConfig {
   readonly user: string;
   readonly password: string;
   readonly poolMax: number;
+}
+
+export interface ModelProviderConfig {
+  readonly slug: string;
+  readonly baseUrl: string;
+  /** Runtime-only credential; never persisted or included in describeConfig. */
+  readonly apiKey: string;
+  readonly model: string;
+  readonly maxSensitivity: 'public' | 'internal' | 'private' | 'sensitive' | 'secret';
+  readonly external: boolean;
+  readonly costRank: number;
 }
 
 export interface AppConfig {
@@ -151,6 +171,7 @@ export interface AppConfig {
   readonly models: {
     readonly defaultTaskBudgetMinor: number;
     readonly allowExternalSensitiveData: boolean;
+    readonly provider: ModelProviderConfig | null;
   };
   readonly regions: {
     readonly defaultSessionTtlSeconds: number;
@@ -224,6 +245,29 @@ export function loadConfig(source: Record<string, string | undefined> = process.
     }
   }
 
+  // --- model provider: optional, but never half-configured -----------------
+  const modelFields = [
+    raw.WH_MODEL_PROVIDER_SLUG,
+    raw.WH_MODEL_BASE_URL,
+    raw.WH_MODEL_API_KEY,
+    raw.WH_MODEL_NAME,
+  ];
+  const configuredModelFields = modelFields.filter(
+    (value) => value !== undefined && value.trim().length > 0,
+  ).length;
+  if (configuredModelFields > 0 && configuredModelFields !== modelFields.length) {
+    problems.push(
+      'WH_MODEL_PROVIDER_SLUG, WH_MODEL_BASE_URL, WH_MODEL_API_KEY and WH_MODEL_NAME must be configured together',
+    );
+  }
+  if (configuredModelFields === modelFields.length) {
+    if (isPlaceholder(raw.WH_MODEL_API_KEY))
+      problems.push('WH_MODEL_API_KEY is unset or a placeholder');
+    if (raw.NODE_ENV === 'production' && !raw.WH_MODEL_BASE_URL?.startsWith('https://')) {
+      problems.push('WH_MODEL_BASE_URL must use https in production');
+    }
+  }
+
   // --- cross-field consistency -------------------------------------------
   if (raw.WH_SESSION_TTL_SECONDS > raw.WH_SESSION_MAX_TTL_SECONDS) {
     problems.push('WH_SESSION_TTL_SECONDS must not exceed WH_SESSION_MAX_TTL_SECONDS');
@@ -290,6 +334,18 @@ export function loadConfig(source: Record<string, string | undefined> = process.
     models: {
       defaultTaskBudgetMinor: raw.WH_DEFAULT_TASK_BUDGET_MINOR,
       allowExternalSensitiveData: raw.WH_ALLOW_EXTERNAL_SENSITIVE_DATA,
+      provider:
+        configuredModelFields === modelFields.length
+          ? {
+              slug: raw.WH_MODEL_PROVIDER_SLUG!,
+              baseUrl: raw.WH_MODEL_BASE_URL!,
+              apiKey: raw.WH_MODEL_API_KEY!,
+              model: raw.WH_MODEL_NAME!,
+              maxSensitivity: raw.WH_MODEL_MAX_SENSITIVITY,
+              external: raw.WH_MODEL_EXTERNAL,
+              costRank: raw.WH_MODEL_COST_RANK,
+            }
+          : null,
     },
     regions: {
       defaultSessionTtlSeconds: raw.WH_DEFAULT_SESSION_TTL_SECONDS,
@@ -332,7 +388,14 @@ export function describeConfig(config: AppConfig): Record<string, unknown> {
     },
     cors: config.cors,
     artifacts: config.artifacts,
-    models: config.models,
+    models: {
+      defaultTaskBudgetMinor: config.models.defaultTaskBudgetMinor,
+      allowExternalSensitiveData: config.models.allowExternalSensitiveData,
+      provider:
+        config.models.provider === null
+          ? null
+          : { ...config.models.provider, apiKey: '<redacted>' },
+    },
     regions: config.regions,
     vault: { dir: config.vault.dir, key: config.vault.key === null ? null : '<redacted>' },
     logging: config.logging,

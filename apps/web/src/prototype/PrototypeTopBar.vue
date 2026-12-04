@@ -20,6 +20,10 @@ const initial = computed(() =>
   (state.user?.display_name ?? state.user?.username ?? '织').slice(0, 1).toUpperCase(),
 );
 const approvals = computed(() => counts.value?.pending_approvals ?? 0);
+const canOperate = computed(() => state.user?.role === 'owner' || state.user?.role === 'operator');
+const canOpenApprovals = computed(
+  () => canOperate.value && (state.view?.permissions.can_open_approval ?? true),
+);
 
 async function toggleStop(): Promise<void> {
   busy.value = true;
@@ -46,12 +50,15 @@ function toggleList(): void {
   worldStore.toggleListMode();
 }
 
-function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): void {
+function open(
+  panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices' | 'connections',
+): void {
   menuOpen.value = false;
   if (panel === 'approvals') worldStore.toggleApprovals();
   else if (panel === 'work') worldStore.toggleWork();
   else if (panel === 'safety') worldStore.toggleSafety();
   else if (panel === 'creator') worldStore.toggleCreator();
+  else if (panel === 'connections') worldStore.toggleConnections();
   else worldStore.toggleDevices();
 }
 </script>
@@ -67,11 +74,12 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
     </div>
 
     <nav class="nav" aria-label="主导航">
-      <button class="nav-item active" aria-current="page">
+      <button class="nav-item active" aria-current="page" @click="worldStore.closePanels()">
         <ProtoIcon name="world" :size="15" />
         <span>世界</span>
       </button>
       <button
+        v-if="canOpenApprovals"
         class="nav-item"
         :class="{ attention: approvals > 0 }"
         :aria-label="`待审批，${approvals} 个`"
@@ -88,6 +96,10 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
       <button class="nav-item" @click="open('safety')">
         <ProtoIcon name="shield" :size="15" />
         <span>安全</span>
+      </button>
+      <button class="nav-item" @click="open('connections')">
+        <ProtoIcon name="tool" :size="15" />
+        <span>接入</span>
       </button>
     </nav>
 
@@ -123,10 +135,12 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
       </button>
 
       <button
+        v-if="canOperate"
         class="stop"
         :class="{ stopped }"
         :disabled="busy"
         :aria-pressed="stopped"
+        :aria-label="stopped ? '恢复世界' : '暂停一切'"
         @click="toggleStop"
       >
         <ProtoIcon :name="stopped ? 'play' : 'pause'" :size="15" />
@@ -136,6 +150,7 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
       <button
         class="avatar"
         :aria-label="`账户 ${state.user?.username}`"
+        :aria-expanded="menuOpen"
         @click="menuOpen = !menuOpen"
       >
         {{ initial }}
@@ -145,10 +160,10 @@ function open(panel: 'approvals' | 'work' | 'safety' | 'creator' | 'devices'): v
     <div v-if="menuOpen" class="menu-scrim" @click="menuOpen = false"></div>
     <div v-if="menuOpen" class="more-menu" role="menu">
       <p class="menu-label">世界工具</p>
-      <button role="menuitem" @click="open('creator')">
+      <button v-if="canOperate" role="menuitem" @click="open('creator')">
         <ProtoIcon name="spark" :size="15" /> 创建区域
       </button>
-      <button role="menuitem" @click="open('devices')">
+      <button v-if="canOperate" role="menuitem" @click="open('devices')">
         <ProtoIcon name="building" :size="15" /> 设备与节点
       </button>
       <button role="menuitem" @click="emit('fit')">

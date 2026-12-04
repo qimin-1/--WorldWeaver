@@ -8,6 +8,7 @@ export {
   ConfigError,
   type AppConfig,
   type DatabaseConfig,
+  type ModelProviderConfig,
 } from './config.js';
 
 export {
@@ -36,6 +37,8 @@ export {
 
 export {
   runDailyCheck,
+  runWeeklyCheck,
+  type WeeklyCheckReport,
   type CheckStatus,
   type DailyCheck,
   type DailyCheckReport,
@@ -64,3 +67,12 @@ export {
   type TenantDataExport,
   type LineageResult,
 } from './data-governance.js';
+
+export {
+  requestAccountDeletion,
+  executeAccountDeletion,
+  requestDataTransfer,
+  approveDataTransfer,
+  completeDataTransfer,
+  type DeletionPreview,
+} from './data-lifecycle.js';

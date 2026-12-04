@@ -17,6 +17,13 @@ export {
 } from './approval.js';
 
 export {
+  assertApprovalAccess,
+  assertApprovalDecisionAllowed,
+  canAccessApproval,
+  type ApprovalRisk,
+} from './approval-access.js';
+
+export {
   summarizeContext,
   recordPolicyDecision,
   listPolicyDecisions,

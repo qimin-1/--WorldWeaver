@@ -8,6 +8,18 @@ matrix below is the public record of what it proves.
 This is **Product tier** (§17.0): it runs on a server, has CI, versioned migrations and a
 single aggregate verification gate.
 
+Current scope follows specification **v1.1.0**: world kernel, core regions, active discovery,
+creator, replica, review, a dedicated Pi worker and one real Pi sample. The seed creates one
+region for each of the **17 current templates** in §49; the **4 legacy-retained templates** stay
+in the directory and are not activated. World layout is persisted
+per tenant with optimistic versions; account deletion and cross-region artifact transfer are
+governed and audited. Discovery saves a query, searches GitHub/Gitee/npm,
+deduplicates candidates by repository, ranks them against the query, locks a commit and scores
+evidence with timestamps; caller-supplied scores have no API. Historical news, quant, commerce and
+media implementations remain in the tree as `legacy-retained`; they are not current expansion
+targets. Pi is the only real third-party runtime adapter. Android/ADB and real vendor connectors
+remain unverified.
+
 ## Prerequisites
 
 | Item       | Version used for verification                             | Notes                                            |
@@ -22,15 +34,16 @@ single aggregate verification gate.
 ```bash
 pnpm install
 cp .env.example .env          # then fill in the database password
-pnpm check                    # typecheck + lint + format + tests
+pnpm check                    # typecheck + lint + format + full PostgreSQL tests
+pnpm test:unit                # explicit quick unit-only run (integration tests skip)
 
 # apply every migration in order (the init migration plus any incremental ones)
 for migration in packages/events/migrations/*.sql; do
-  psql "$WH_DB_URL" -v ON_ERROR_STOP=1 -f "$migration"
+  psql "$WH_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
 done
 ```
 
-`pnpm check` is the single aggregate gate. A change is not "verified" until it passes.
+`pnpm check` is the single aggregate gate. It requires `WH_TEST_DATABASE_URL` pointing at a dedicated, migrated test database and refuses to start if integration tests would be skipped. `pnpm test:unit` is the explicit fast unit-only command; its skipped integration tests are not a full pass. A change is not "verified" until the full gate passes.
 
 ## Configuration
 
@@ -41,35 +54,36 @@ still in place.
 
 ## Directory map
 
-| Path                     | What lives there                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `apps/server`            | Centre API and control plane (HTTP surface)                                                      |
-| `apps/web`               | World map and console (frontend)                                                                 |
-| `apps/node-agent`        | Cross-platform node agent (server/PC/phone gateway)                                              |
-| `packages/protocol`      | **Single source of truth**: ids, time, errors, event envelope                                    |
-| `packages/kernel`        | Module lifecycle and wiring                                                                      |
-| `packages/events`        | Event store, outbox, projections, replay, **database schema**                                    |
-| `packages/identity`      | Tenants, principals, sessions, auth                                                              |
-| `packages/agents`        | Agent definitions, instances, context assembly                                                   |
-| `packages/models`        | Model gateway: providers, profiles, concurrency, budgets                                         |
-| `packages/regions`       | Region catalogue, presence sessions, capacity, drain                                             |
-| `packages/capabilities`  | Capability catalogue and the tool gateway                                                        |
-| `packages/tasks`         | Task specs, state machine, cancellation, roll-up, idempotency                                    |
-| `packages/observations`  | Observation intake, dedupe, digital twins                                                        |
-| `packages/memories`      | Memory write governance, scoped retrieval, search index                                          |
-| `packages/knowledge`     | Knowledge publication and expiry                                                                 |
-| `packages/artifacts`     | Artifact metadata and authorised download                                                        |
-| `packages/policies`      | RBAC/ABAC decisions, risk, approval rules                                                        |
-| `packages/vault`         | SecretProvider interface (metadata only in DB)                                                   |
-| `packages/verification`  | Evidence grades and independent verification                                                     |
-| `packages/nodes`         | Node enrolment, heartbeats, reconnect backfill                                                   |
-| `packages/continuity`    | Region export/import, replay proof, node replacement, isolation                                  |
-| `packages/simulations`   | High-risk loop and simulated providers                                                           |
-| `packages/ui-projection` | World Projection: the read model every frontend consumes                                         |
-| `regions/*`              | Region bundles (coding, news, discovery, optimization, creator, devices, quant, commerce, media) |
-| `deploy/`                | Migration, DR-drill and clean-install verification scripts                                       |
-| `tests/`                 | Acceptance-matrix and global setup (integration tests live beside the code)                      |
-| `docs/`                  | Acceptance matrix, performance baseline, browser evidence                                        |
+| Path                     | What lives there                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------ |
+| `apps/server`            | Centre API and control plane (HTTP surface)                                                |
+| `apps/worker`            | Outbox/retention sweeps and the standalone Pi code-task worker                             |
+| `apps/web`               | World map and console (frontend)                                                           |
+| `apps/node-agent`        | Cross-platform node agent (server/PC/phone gateway)                                        |
+| `packages/protocol`      | **Single source of truth**: ids, time, errors, event envelope                              |
+| `packages/kernel`        | Module lifecycle and wiring                                                                |
+| `packages/events`        | Event store, outbox, projections, replay, **database schema**                              |
+| `packages/identity`      | Tenants, principals, sessions, auth                                                        |
+| `packages/agents`        | Agent definitions, instances, context assembly                                             |
+| `packages/models`        | Model gateway: providers, profiles, concurrency, budgets                                   |
+| `packages/regions`       | Region catalogue, presence sessions, capacity, drain                                       |
+| `packages/capabilities`  | Capability catalogue and the tool gateway                                                  |
+| `packages/tasks`         | Task specs, state machine, cancellation, roll-up, idempotency                              |
+| `packages/observations`  | Observation intake, dedupe, digital twins                                                  |
+| `packages/memories`      | Memory write governance, scoped retrieval, search index                                    |
+| `packages/knowledge`     | Knowledge publication and expiry                                                           |
+| `packages/artifacts`     | Artifact metadata and authorised download                                                  |
+| `packages/policies`      | RBAC/ABAC decisions, risk, approval rules                                                  |
+| `packages/vault`         | SecretProvider interface (metadata only in DB)                                             |
+| `packages/verification`  | Evidence grades and independent verification                                               |
+| `packages/nodes`         | Node enrolment, heartbeats, reconnect backfill                                             |
+| `packages/continuity`    | Region export/import, replay proof, node replacement, isolation                            |
+| `packages/simulations`   | High-risk loop and simulated providers                                                     |
+| `packages/ui-projection` | World Projection: the read model every frontend consumes                                   |
+| `regions/*`              | Current coding/discovery/replica/creation regions plus retained historical implementations |
+| `deploy/`                | Migration, backup, DR and the pinned Pi runtime sample                                     |
+| `tests/`                 | Acceptance-matrix and global setup (integration tests live beside the code)                |
+| `docs/`                  | Acceptance matrix, performance baseline, browser evidence                                  |
 
 Dependencies point **downward**: `apps/*` → `packages/*`; `protocol` depends on nothing above
 it. No module imports another module's internals.
@@ -94,18 +108,109 @@ Never in the repository, never in logs, never in a model request (§4.7). Local
 development: `.env` (git-ignored). Server: PostgreSQL `.pgpass` (mode 0600) plus a
 restricted credentials file, both outside the repo. `.env.example` documents every key.
 
+## Model connection
+
+The console's **接入** panel is the operator path for a model API. It accepts a display name, a
+slug, an OpenAI-compatible base URL, a model name and an API key. The key is written to the
+configured `SecretProvider`; the database stores only `secret:<id>` and provider metadata. Re-saving
+the same slug rotates the secret. **测试** calls the provider's `GET /models` without spending
+tokens, and the default profile is pointed at the new provider in the same transaction, so the next
+agent chat uses it without a restart.
+
+HTTP: `POST /api/v1/models/providers` (owner), `POST /api/v1/models/providers/:slug/test` (owner),
+`POST /api/v1/models/providers/:slug/disable` (owner), `GET /api/v1/models/providers` and
+`GET /api/v1/models/profiles` (operator). No response contains credential material.
+
 ## Deploy
 
 Deployment procedures, the clean-install migration proof and the disaster-recovery drill live in
 `deploy/`. They assume a Linux host with PostgreSQL 18; every credential is read from the
 environment or a `.pgpass` file outside the repository.
 
+Encrypted backups: install `deploy/world-harness-backup.service` and
+`.timer` on the host, and create `WH_BACKUP_PASSPHRASE_FILE` (default
+`/root/.world-harness/backup-passphrase`, mode 0600) outside this repo. The timer writes an
+AES-256-GPG bundle containing the PostgreSQL dump and artifact bytes to `/var/backups/world-harness`;
+the script decrypts and compares the bytes before printing `BACKUP_OK`. It intentionally does not
+prune old backups automatically.
+
+## Real Pi RPC sample
+
+The sample locks `@earendil-works/pi-coding-agent` to **1.7.0** and upstream commit
+`fb0fe823539f6d04850f6e34748c01f01f212e1f` (MIT). It uses the official `RpcClient`, persistent
+operation records, real cancellation and workspace hashes. A production-grade
+`DatabasePiOperationStore` can keep those records in the central `tool_operations` table, bound to
+a running `task_attempt`; operation metadata still omits the task goal. The model endpoint is a
+deterministic loopback fixture: Pi and its tools run for real, but no external model or real
+repository is used.
+
+```bash
+pnpm build
+npm --prefix deploy/pi-runtime ci --ignore-scripts
+node deploy/pi-runtime/verify-sample.mjs
+```
+
+The production composition boundary is a dedicated worker with a minimised environment. Upstream
+`RpcClient` inherits its parent environment, so it must not be launched inside the centre process
+with centre credentials.
+
+## Pi code-task worker
+
+`apps/worker/src/pi-main.ts` is the standalone composition. It is disabled unless
+`WH_PI_WORKER_ENABLED=true`; `WH_PI_WORKER_TENANT_ID` fixes the only tenant it may serve,
+`WH_PI_WORKER_ALLOWED_ROOT` is an absolute workspace root, and `WH_PI_WORKER_CLI_PATH`,
+`WH_PI_WORKER_AGENT_DIR`, `WH_PI_WORKER_SESSION_DIR` and `WH_PI_WORKER_MODEL` point at the pinned Pi
+runtime. Database access uses the ordinary `WH_DB_*` keys. The worker consumes only running
+attempts whose spec declares `data_scope.code_task`, bounds the workspace name inside the root,
+writes central `tool_operations` rows linked to the attempt, and acknowledges cancellation instead
+of restarting the task.
+
+```bash
+pnpm build
+node apps/worker/dist/pi-main.js
+```
+
+Run it in a separate process environment that contains no centre session keys, vault material or
+unrelated model credentials. The loop exits on `SIGINT`/`SIGTERM` after closing its pool.
+
+## Layout and data governance
+
+`GET /api/v1/world/layout` returns the tenant's visual placements separately from the world
+projection; `PUT /api/v1/world/layout` requires `expected_version` and answers `VERSION_CONFLICT`
+instead of overwriting a newer layout. `DELETE /api/v1/world/layout` removes only the visual layout.
+`POST /api/v1/data/deletion-requests` returns a hash-bound preview, and
+`POST /api/v1/data/deletion-requests/:id/execute` requires that hash; the last active owner and
+tasks still running are refused. Artefact movement between regions goes through
+`POST /api/v1/data/transfers`, requires a different approver for private/sensitive content, and is
+completed as an artifact reference with audit events.
+
+## Real active discovery evidence
+
+`scripts/discovery-pi-real.mjs` saves a query, runs real GitHub/npm search connectors, records a
+`discovery_search_run` (including per-source failures), deduplicates cross-source candidates,
+ranks them against the query, reads real repository metadata at a locked commit and produces a
+scored proposal. It asserts timestamped evidence, null-score unknown dimensions and the official
+Pi repository; it never installs or executes candidate code. Run it after `pnpm build` with
+`WH_TEST_DATABASE_URL` set.
+
 ## Verification
 
-- `docs/acceptance-matrix.md` — all 54 global acceptance cases with the test that proves each.
+- `pnpm check` — **77 test files / 857 tests**, zero skipped; typecheck, lint, format, service and
+  Web build (833 modules) currently pass.
+- `docs/acceptance-matrix.md` — all 54 global acceptance cases with the test that proves each,
+  plus the v1.1.0 discovery, replica, Pi, layout, governance and model-connection evidence.
 - `docs/performance-report.md` — append/projection latency baseline (regression reference, not a
   capacity guarantee).
+- `scripts/layout-persistence.e2e.mjs` — real-browser drag, versioned save and reload restoration.
+- `scripts/connections-ui.e2e.mjs` and `scripts/model-connection-ui.e2e.mjs` — deployed console
+  directory/entry checks, plus an isolated-tenant save → health probe → agent reply through a
+  synthetic OpenAI-compatible provider.
+- `packages/kernel/src/data-lifecycle.integration.test.ts` and
+  `apps/server/src/read-api.integration.test.ts` — deletion/transfer behaviour and routed guards.
+- `deploy/dr-drill.sh` — dump, isolated restore, 26-table comparison, event/outbox fingerprint and
+  credential scan.
 - `docs/evidence/` — screenshots from the real-browser checks (`pnpm test:e2e`,
-  `pnpm test:e2e:agents`).
+  `pnpm test:e2e:agents`, `pnpm test:e2e:webgl`, `scripts/layout-persistence.e2e.mjs`,
+  `scripts/connections-ui.e2e.mjs`, `scripts/model-connection-ui.e2e.mjs`).
 
 `pnpm check` is the authoritative gate for every change.

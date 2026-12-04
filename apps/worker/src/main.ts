@@ -34,6 +34,7 @@ export async function main(): Promise<void> {
     pool,
     sink: jsonLineSink((line) => process.stdout.write(`${line}\n`)),
     intervalMs: config.worker.intervalMs,
+    artifactDir: config.artifacts.localDir,
     onTick: (report) => {
       const totals = report.tenants.reduce(
         (accumulator, tenant) => ({

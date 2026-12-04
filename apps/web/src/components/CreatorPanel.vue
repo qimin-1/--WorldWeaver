@@ -17,6 +17,7 @@ import {
   api,
   type BlueprintView,
   type PackageView,
+  type RegionTemplateView,
   type SandboxReport,
   type SimilarityHit,
 } from '../api.js';
@@ -28,17 +29,109 @@ const blueprints = ref<BlueprintView[]>([]);
 const packages = ref<Record<string, PackageView>>({});
 const reports = ref<Record<string, SandboxReport>>({});
 const similar = ref<SimilarityHit[]>([]);
+const selectedBlueprintId = ref<string | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 
-const latest = computed(() => blueprints.value[blueprints.value.length - 1] ?? null);
+const latest = computed(
+  () =>
+    blueprints.value.find((blueprint) => blueprint.blueprint_id === selectedBlueprintId.value) ??
+    blueprints.value[blueprints.value.length - 1] ??
+    null,
+);
 const latestPackage = computed(() =>
   latest.value === null ? null : (packages.value[latest.value.blueprint_id] ?? null),
 );
 const latestReport = computed(() =>
   latestPackage.value === null ? null : (reports.value[latestPackage.value.package_id] ?? null),
 );
+
+const state = worldStore.state;
+const templates = ref<RegionTemplateView[]>([]);
+const templateCounts = ref({ current: 0, retained: 0 });
+const currentTemplates = computed(() =>
+  templates.value.filter((template) => template.scope === 'current'),
+);
+const activeSlugs = computed(
+  () => new Set((state.view?.world.regions ?? []).map((region) => region.slug)),
+);
+const blueprintBySlug = computed(
+  () => new Map(blueprints.value.map((blueprint) => [blueprint.slug, blueprint])),
+);
+
+const TEMPLATE_INSTANCE_SLUGS: Readonly<Record<string, string>> = {
+  'coding-workspace': 'coding-primary',
+  'server-management': 'server-prod',
+  phone: 'phone-main',
+};
+
+function templateSlug(template: RegionTemplateView): string {
+  return TEMPLATE_INSTANCE_SLUGS[template.template_id] ?? template.template_id;
+}
+
+function templateKind(template: RegionTemplateView): string {
+  if (template.template_id === 'phone') return 'device';
+  if (
+    [
+      'coding-workspace',
+      'region-creator',
+      'isolated-sandbox',
+      'replica',
+      'archive',
+      'knowledge-base',
+      'memory-management',
+    ].includes(template.template_id)
+  ) {
+    return 'workspace';
+  }
+  return 'service';
+}
+
+function templateBlueprint(template: RegionTemplateView): Record<string, unknown> {
+  const adapters = [...new Set(template.capabilities.map((item) => item.split('.')[0] ?? item))];
+  return {
+    slug: template.template_id,
+    title: template.name,
+    purpose: template.objective,
+    regionKind: templateKind(template),
+    providerCandidates: adapters.map((name) => ({
+      name,
+      source: `模板占位：${template.name} 尚未绑定适配器`,
+      license: 'unlicensed',
+    })),
+    dataInputs: [],
+    capabilities: [...template.capabilities],
+    roles: [...template.roles],
+    memoryScopes: [`region:${template.template_id}`],
+    capacity: { workers: 1, observers: 2 },
+    nodes: [],
+    budget: { modelMinorPerDay: 0 },
+    events: ['region.created'],
+    uiSpec: {
+      title: template.name,
+      nodes: [
+        { kind: 'heading', text: template.name, level: 1 },
+        { kind: 'text', text: template.objective },
+        { kind: 'list', items: [...template.ui] },
+        { kind: 'badge', label: template.acceptance, tone: 'warn' },
+      ],
+    },
+    tests: template.capabilities.map((capability) => `contract:${capability}`),
+    testPlan: {
+      contract: template.capabilities.map((capability) => `contract:${capability}`),
+      fault: template.capabilities.map((capability) => `fault:timeout:${capability}`),
+      security: ['security:no-write'],
+      recovery: ['recovery:restart'],
+    },
+    rolloutPlan: { steps: ['canary', 'activate'] },
+    exitPlan: {
+      steps: ['停止任务', '导出固定数据'],
+      dataHandling: '删除区域数据副本',
+    },
+    risks: ['模板适配器未绑定，不能打包或激活'],
+  };
+}
 
 function demoBlueprint(): Record<string, unknown> {
   const suffix = Date.now().toString(36).slice(-5);
@@ -104,12 +197,47 @@ async function guard(action: () => Promise<void>): Promise<void> {
 }
 
 async function load(): Promise<void> {
-  blueprints.value = (await api.blueprints()).blueprints;
+  const [blueprintResult, packageResult, templateResult] = await Promise.all([
+    api.blueprints(),
+    api.packages(),
+    api.regionTemplates(),
+  ]);
+  blueprints.value = blueprintResult.blueprints;
+  templates.value = templateResult.templates;
+  templateCounts.value = {
+    current: templateResult.current_template_count,
+    retained: templateResult.retained_template_count,
+  };
+  if (
+    selectedBlueprintId.value === null ||
+    !blueprints.value.some((item) => item.blueprint_id === selectedBlueprintId.value)
+  ) {
+    selectedBlueprintId.value =
+      blueprints.value.find((item) => item.status === 'canary' || item.status === 'active')
+        ?.blueprint_id ??
+      blueprints.value[blueprints.value.length - 1]?.blueprint_id ??
+      null;
+  }
+
+  packages.value = {};
+  reports.value = {};
+  const latestByBlueprint = new Map<string, PackageView>();
+  for (const pkg of packageResult.packages) latestByBlueprint.set(pkg.blueprint_id, pkg);
+  for (const pkg of latestByBlueprint.values()) {
+    packages.value[pkg.blueprint_id] = pkg;
+    try {
+      const report = await api.sandboxReport(pkg.package_id);
+      if (report.report !== null) reports.value[pkg.package_id] = report.report;
+    } catch {
+      // A package that has never entered the sandbox has no report; the status chip is enough.
+    }
+  }
 }
 
 async function create(): Promise<void> {
   await guard(async () => {
     const result = await api.createBlueprint(demoBlueprint());
+    selectedBlueprintId.value = result.blueprint.blueprint_id;
     similar.value = result.similar;
     notice.value =
       result.similar.length > 0
@@ -117,6 +245,29 @@ async function create(): Promise<void> {
         : '已创建。目前没有相似条目。';
     await load();
   });
+}
+
+async function createFromTemplate(template: RegionTemplateView): Promise<void> {
+  await guard(async () => {
+    const result = await api.createBlueprint(templateBlueprint(template));
+    selectedBlueprintId.value = result.blueprint.blueprint_id;
+    similar.value = result.similar;
+    notice.value = `已创建模板蓝图：${template.name}`;
+    await load();
+  });
+}
+
+function selectTemplate(template: RegionTemplateView): void {
+  const blueprint = blueprintBySlug.value.get(template.template_id);
+  if (blueprint !== undefined) selectedBlueprintId.value = blueprint.blueprint_id;
+}
+
+function templateActive(template: RegionTemplateView): boolean {
+  return activeSlugs.value.has(templateSlug(template));
+}
+
+function templateBlueprintExists(template: RegionTemplateView): boolean {
+  return blueprintBySlug.value.has(template.template_id);
 }
 
 async function step(
@@ -180,6 +331,52 @@ onMounted(() => void guard(load));
       <button class="ghost" @click="worldStore.toggleCreator()">关闭</button>
     </header>
 
+    <section class="directory">
+      <div class="section-head">
+        <h3>区域目录</h3>
+        <span class="faint"
+          >{{ templateCounts.current }} 当前 · {{ templateCounts.retained }} 保留</span
+        >
+      </div>
+      <ul class="template-grid">
+        <li v-for="template in currentTemplates" :key="template.template_id" class="template-card">
+          <div class="template-top">
+            <strong>{{ template.name }}</strong>
+            <span v-if="templateActive(template)" class="chip ok">已激活</span>
+          </div>
+          <span class="faint mono template-slug">{{ templateSlug(template) }}</span>
+          <p class="template-objective">{{ template.objective }}</p>
+          <div class="caps">
+            <span
+              v-for="capability in template.capabilities.slice(0, 3)"
+              :key="capability"
+              class="cap"
+            >
+              {{ capability }}
+            </span>
+          </div>
+          <div class="template-actions">
+            <button
+              v-if="!templateActive(template) && templateBlueprintExists(template)"
+              class="ghost"
+              :disabled="busy"
+              @click="selectTemplate(template)"
+            >
+              查看蓝图
+            </button>
+            <button
+              v-else-if="!templateActive(template)"
+              class="ghost"
+              :disabled="busy"
+              @click="createFromTemplate(template)"
+            >
+              创建蓝图
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <div class="actions">
       <button class="primary" :disabled="busy" @click="create">新建演示蓝图</button>
     </div>
@@ -189,7 +386,17 @@ onMounted(() => void guard(load));
     </p>
 
     <ul v-else class="rows">
-      <li v-for="blueprint in blueprints" :key="blueprint.blueprint_id" class="row">
+      <li
+        v-for="blueprint in blueprints"
+        :key="blueprint.blueprint_id"
+        class="row"
+        :class="{ selected: selectedBlueprintId === blueprint.blueprint_id }"
+        role="button"
+        tabindex="0"
+        @click="selectedBlueprintId = blueprint.blueprint_id"
+        @keydown.enter="selectedBlueprintId = blueprint.blueprint_id"
+        @keydown.space.prevent="selectedBlueprintId = blueprint.blueprint_id"
+      >
         <div class="row-main">
           <span class="row-title">{{ blueprint.title }}</span>
           <span class="faint row-sub mono">
@@ -373,6 +580,10 @@ onMounted(() => void guard(load));
   background: var(--bg-raised);
 }
 
+.row.selected {
+  border-color: var(--accent);
+}
+
 .row-main {
   display: grid;
   gap: 1px;
@@ -435,6 +646,88 @@ onMounted(() => void guard(load));
 .checks {
   margin: 4px 0 0;
   padding-left: 16px;
+}
+
+.directory {
+  display: grid;
+  gap: 7px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.section-head h3 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+
+.section-head .faint {
+  font-size: 11px;
+}
+
+.template-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.template-card {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+.template-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.template-slug {
+  font-size: 10.5px;
+}
+
+.template-objective {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cap {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.template-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
 }
 
 .empty {

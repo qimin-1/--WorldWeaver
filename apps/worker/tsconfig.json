@@ -8,6 +8,8 @@
   "references": [
     { "path": "../../packages/protocol" },
     { "path": "../../packages/events" },
-    { "path": "../../packages/kernel" }
+    { "path": "../../packages/kernel" },
+    { "path": "../../packages/tasks" },
+    { "path": "../../regions/coding" }
   ]
 }

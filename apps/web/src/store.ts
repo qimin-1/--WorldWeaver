@@ -41,6 +41,7 @@ interface State {
   showWork: boolean;
   showCreator: boolean;
   showDevices: boolean;
+  showConnections: boolean;
   listMode: boolean;
   reduceMotion: boolean;
   /**
@@ -71,6 +72,7 @@ const state = reactive<State>({
   showWork: false,
   showCreator: false,
   showDevices: false,
+  showConnections: false,
   lab: { prepared: null, parameters: null, preview: null, result: null, reconcileNote: null },
   listMode: false,
   reduceMotion:
@@ -81,7 +83,7 @@ let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelay = 1000;
 
-type Panel = 'approvals' | 'safety' | 'work' | 'creator' | 'devices';
+type Panel = 'approvals' | 'safety' | 'work' | 'creator' | 'devices' | 'connections';
 
 /**
  * Selection and panel state are mutually exclusive.
@@ -101,6 +103,7 @@ function hidePanels(keep: Panel | null): void {
   if (keep !== 'work') state.showWork = false;
   if (keep !== 'creator') state.showCreator = false;
   if (keep !== 'devices') state.showDevices = false;
+  if (keep !== 'connections') state.showConnections = false;
 }
 
 /** Apply a projection, refusing anything older than what we already have. */
@@ -284,6 +287,14 @@ export const worldStore = {
     if (state.showDevices) {
       clearSelection(null);
       hidePanels('devices');
+    }
+  },
+
+  toggleConnections(): void {
+    state.showConnections = !state.showConnections;
+    if (state.showConnections) {
+      clearSelection(null);
+      hidePanels('connections');
     }
   },
 

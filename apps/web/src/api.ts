@@ -183,6 +183,56 @@ export interface SecretView {
   revoked_at: string | null;
 }
 
+export interface ModelProviderView {
+  id: string;
+  slug: string;
+  kind: string;
+  display_name: string;
+  base_url: string | null;
+  models: string[];
+  health: string;
+  enabled: boolean;
+}
+
+export interface ModelProfileView {
+  id: string;
+  slug: string;
+  display_name: string;
+  config: Record<string, unknown>;
+  max_sensitivity: string;
+}
+
+export interface ModelConnectionResult {
+  provider: ModelProviderView;
+  profile: {
+    slug: string;
+    display_name: string;
+    max_sensitivity: string;
+    primary: { provider_slug: string; model: string };
+  };
+  secret: SecretView;
+}
+
+export interface RegionTemplateView {
+  template_id: string;
+  name: string;
+  objective: string;
+  roles: string[];
+  capabilities: string[];
+  forbidden: string[];
+  memory: string;
+  ui: string[];
+  acceptance: string;
+  scope: 'current' | 'legacy-retained';
+}
+
+export interface RegionTemplatesResponse {
+  templates: RegionTemplateView[];
+  current_template_count: number;
+  retained_template_count: number;
+  problems: string[];
+}
+
 export interface SimulationPrepared {
   approval_id: string;
   proposal_hash: string;
@@ -241,26 +291,85 @@ export interface DigestView {
 }
 
 export interface DiscoveryCandidateView {
-  news_item_id: string;
-  source: string;
-  url: string;
-  title: string;
-  published_at: string;
-  needs_repository_evidence: true;
+  candidate_id: string;
+  query_id: string;
+  name: string;
+  repo_url: string;
+  canonical_repo_url: string;
+  source_evidence: string[];
+  selected: boolean;
+}
+
+export interface DiscoveryQueryView {
+  query_id: string;
+  name: string;
+  goal: string;
+  topics: string[];
+  tech_stack: string[];
+  deployment: string;
+  resource_limit: string;
+  license_preference: string[];
+  exclusions: string[];
+  sources: string[];
+  requirement_version: string;
+  created_at: string;
+}
+
+export interface ReplicaSpecView {
+  spec_id: string;
+  proposal_id: string | null;
+  name: string;
+  capability: string;
+  spec_hash: string;
+  status: string;
+  canary_percent: number;
+  created_by: string;
+  approved_by: string | null;
+  spec: {
+    goal: string;
+    inputs: Record<string, unknown>;
+    outputs: Record<string, unknown>;
+    non_goals: string[];
+    compatibility: string[];
+    resource_limits: { maxInputChars: number; maxOutputChars: number; timeoutMs: number };
+    data_boundary: string;
+    license_review: { source: string; decision: string; restrictions: string[] };
+    acceptance: string[];
+    necessity_evidence: { candidate: string; failure: string; evidence: string }[];
+    rollback: Record<string, unknown>;
+  };
+  created_at: string;
 }
 
 export interface ProjectProposalView {
   proposal_id: string;
+  query_id: string | null;
+  requirement_version: string;
+  weight_version: string;
   name: string;
   repo_url: string;
   version: string | null;
   license: string | null;
   summary: string;
   score: number;
-  breakdown: { key: string; label: string; score: number; points: number; evidence: string }[];
+  coverage: number;
+  breakdown: {
+    key: string;
+    label: string;
+    score: number | null;
+    points: number | null;
+    evidence: string;
+    collectedAt: string;
+    status: 'assessed' | 'unknown';
+    detail: string | null;
+  }[];
   risks: string[];
   capabilities: string[];
   effort_estimate: string | null;
+  unknowns: string[];
+  match_details: { requirement: string; outcome: string; evidence: string }[];
+  recommendation: string;
+  replica_recommendation: string | null;
   status: string;
   created_at: string;
 }
@@ -472,6 +581,21 @@ export interface TaskDetail {
   }[];
 }
 
+export interface WorldLayout {
+  tenant_id: string;
+  principal_id: string;
+  layout_version: number;
+  regions: { region_id: string; x: number; y: number; width?: number; height?: number }[];
+  viewport?: { zoom: number; center_x?: number; center_y?: number };
+  updated_at?: string;
+}
+
+export interface WorldLayoutResponse {
+  layout: WorldLayout | null;
+  layout_version: number;
+  source: 'generated_default' | 'saved';
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ user: SessionUser }>('/api/v1/auth/login', {
@@ -485,13 +609,48 @@ export const api = {
 
   projection: () => request<WorldView>('/api/v1/world/projection'),
 
+  worldLayout: () => request<WorldLayoutResponse>('/api/v1/world/layout'),
+
+  saveWorldLayout: (input: {
+    regions: WorldLayout['regions'];
+    viewport?: NonNullable<WorldLayout['viewport']>;
+    expected_version: number;
+  }) =>
+    request<{ layout: WorldLayout }>('/api/v1/world/layout', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
   agent: (id: string) => request<AgentDetail>(`/api/v1/agents/${encodeURIComponent(id)}`),
 
+  pauseAgent: (id: string) =>
+    request<{ agent: unknown }>(`/api/v1/agents/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'paused from console' }),
+    }),
+
+  resumeAgent: (id: string) =>
+    request<{ agent: unknown }>(`/api/v1/agents/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'resumed from console' }),
+    }),
+
+  cancelTask: (id: string, reason: string) =>
+    request<{ cancel: unknown }>(`/api/v1/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
   sendMessage: (id: string, message: string) =>
-    request<{ message_id: string; kind: string }>(
-      `/api/v1/agents/${encodeURIComponent(id)}/messages`,
-      { method: 'POST', body: JSON.stringify({ message }) },
-    ),
+    request<{
+      message_id: string;
+      kind: string;
+      reply?: { content: string; provider_slug: string; model: string };
+      model_error?: { code: string; message: string };
+    }>(`/api/v1/agents/${encodeURIComponent(id)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
 
   task: (id: string) => request<TaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`),
 
@@ -500,8 +659,47 @@ export const api = {
 
   approvals: () => request<{ approvals: ApprovalDetail[] }>('/api/v1/approvals'),
 
+  approval: (id: string) =>
+    request<{ approval: ApprovalDetail }>(`/api/v1/approvals/${encodeURIComponent(id)}`),
+
   /** Metadata only. The API has no route that returns secret material (§23.8). */
   vaultSecrets: () => request<{ secrets: SecretView[] }>('/api/v1/vault/secrets'),
+
+  modelProviders: () => request<{ providers: ModelProviderView[] }>('/api/v1/models/providers'),
+
+  modelProfiles: () => request<{ profiles: ModelProfileView[] }>('/api/v1/models/profiles'),
+
+  connectModelProvider: (input: {
+    slug: string;
+    displayName: string;
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+    maxSensitivity: string;
+  }) =>
+    request<ModelConnectionResult>('/api/v1/models/providers', {
+      method: 'POST',
+      body: JSON.stringify({
+        slug: input.slug,
+        display_name: input.displayName,
+        base_url: input.baseUrl,
+        model: input.model,
+        api_key: input.apiKey,
+        max_sensitivity: input.maxSensitivity,
+      }),
+    }),
+
+  testModelProvider: (slug: string) =>
+    request<{
+      health: { state: string; checked_at: string; detail?: string };
+      provider: ModelProviderView;
+    }>(`/api/v1/models/providers/${encodeURIComponent(slug)}/test`, { method: 'POST' }),
+
+  disableModelProvider: (slug: string) =>
+    request<{ provider: ModelProviderView }>(
+      `/api/v1/models/providers/${encodeURIComponent(slug)}/disable`,
+      { method: 'POST' },
+    ),
 
   prepareSimulation: (input: {
     capability: string;
@@ -566,6 +764,60 @@ export const api = {
   discoveryProposals: () =>
     request<{ proposals: ProjectProposalView[] }>('/api/v1/discovery/proposals'),
 
+  discoveryQueries: () => request<{ queries: DiscoveryQueryView[] }>('/api/v1/discovery/queries'),
+
+  createDiscoveryQuery: (input: Record<string, unknown>) =>
+    request<{ query: DiscoveryQueryView }>('/api/v1/discovery/queries', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  searchDiscoveryQuery: (id: string, limit = 5) =>
+    request<{
+      candidates: DiscoveryCandidateView[];
+      proposals: ProjectProposalView[];
+      failures: { repo_url: string; code: string }[];
+    }>(`/api/v1/discovery/queries/${encodeURIComponent(id)}/search`, {
+      method: 'POST',
+      body: JSON.stringify({ limit }),
+    }),
+
+  discoveryQueryCandidates: (id: string) =>
+    request<{ candidates: DiscoveryCandidateView[] }>(
+      `/api/v1/discovery/queries/${encodeURIComponent(id)}/candidates`,
+    ),
+
+  evaluateDiscoveryQuery: (id: string, repoUrl: string) =>
+    request<{ proposal: ProjectProposalView; revision: string; evidence: string[] }>(
+      `/api/v1/discovery/queries/${encodeURIComponent(id)}/evaluate`,
+      { method: 'POST', body: JSON.stringify({ repoUrl }) },
+    ),
+
+  replicaSpecs: () => request<{ specs: ReplicaSpecView[] }>('/api/v1/replica/specs'),
+
+  createReplicaSample: (input: { proposalId?: string; name?: string }) =>
+    request<{ spec: ReplicaSpecView }>('/api/v1/replica/specs/sample', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  replicaStage: (id: string, stage: 'review' | 'sandbox' | 'compare' | 'verify' | 'approve') =>
+    request<{ spec: ReplicaSpecView }>(`/api/v1/replica/specs/${encodeURIComponent(id)}/${stage}`, {
+      method: 'POST',
+    }),
+
+  canaryReplica: (id: string, percent: number) =>
+    request<{ spec: ReplicaSpecView }>(`/api/v1/replica/specs/${encodeURIComponent(id)}/canary`, {
+      method: 'POST',
+      body: JSON.stringify({ percent }),
+    }),
+
+  rollbackReplica: (id: string, reason: string) =>
+    request<{ spec: ReplicaSpecView }>(`/api/v1/replica/specs/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
   createDiscoveryProposal: (input: Record<string, unknown>) =>
     request<{ proposal: ProjectProposalView }>('/api/v1/discovery/proposals', {
       method: 'POST',
@@ -627,7 +879,11 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  regionTemplates: () => request<RegionTemplatesResponse>('/api/v1/regions/templates'),
+
   blueprints: () => request<{ blueprints: BlueprintView[] }>('/api/v1/creator/blueprints'),
+
+  packages: () => request<{ packages: PackageView[] }>('/api/v1/creator/packages'),
 
   createBlueprint: (input: Record<string, unknown>) =>
     request<{ blueprint: BlueprintView; similar: SimilarityHit[] }>('/api/v1/creator/blueprints', {

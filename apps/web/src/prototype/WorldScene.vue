@@ -14,12 +14,14 @@
  * an idle world has no travelling light. Camera motion (pan/zoom) and hover are view state, not
  * runtime state.
  */
-import { Application, Container, Graphics, Text } from 'pixi.js';
+import 'pixi.js/unsafe-eval';
+import 'pixi.js/events';
+import { Application, Container, Graphics, GraphicsContext, Matrix, Text, Texture } from 'pixi.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { DeepReadonly } from 'vue';
 
-import type { AgentActivity, WorldView } from '../api.js';
+import { ApiFailure, api, type AgentActivity, type WorldLayout, type WorldView } from '../api.js';
 import { label } from '../labels.js';
 import { worldStore } from '../store.js';
 
@@ -29,8 +31,8 @@ type Agent = ProjectionView['world']['agents'][number];
 
 interface Placement {
   readonly region: Region;
-  readonly x: number;
-  readonly y: number;
+  x: number;
+  y: number;
   readonly rx: number;
   readonly ry: number;
   readonly height: number;
@@ -68,6 +70,7 @@ interface LinkVisual {
 
 const host = ref<HTMLDivElement | null>(null);
 const canvasFailed = ref(false);
+const layoutStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle');
 const state = worldStore.state;
 
 const hasRegions = computed(() => (state.view?.world.regions.length ?? 0) > 0);
@@ -122,6 +125,13 @@ let pointerDown = false;
 let pointerMoved = false;
 let lastPointerX = 0;
 let lastPointerY = 0;
+let draggingRegionId: string | null = null;
+let savedLayout: WorldLayout | null = null;
+let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let layoutSaveRunning = false;
+let layoutSavePending = false;
+let layoutLoadedFor: string | null = null;
+let layoutLoadingFor: string | null = null;
 
 const PALETTE = {
   grid: 0x6fa7ad,
@@ -558,6 +568,99 @@ function buildingFor(placement: Placement, g: Graphics): void {
   } else drawServiceBuilding(g, placement);
 }
 
+async function loadSavedLayout(force = false): Promise<void> {
+  const principal = state.user?.id;
+  if (
+    principal === undefined ||
+    (!force && layoutLoadedFor === principal) ||
+    layoutLoadingFor === principal
+  ) {
+    return;
+  }
+  layoutLoadingFor = principal;
+  try {
+    const response = await api.worldLayout();
+    savedLayout = response.layout;
+    layoutLoadedFor = principal;
+    layoutStatus.value = savedLayout === null ? 'idle' : 'saved';
+    regionSetSignature = '';
+    fittedSignature = '';
+    syncScene();
+    if (savedLayout?.viewport !== undefined && app !== null) {
+      const viewport = savedLayout.viewport;
+      scale = clamp(viewport.zoom, 0.42, 2.4);
+      offsetX = app.screen.width / 2 - (viewport.center_x ?? 0) * scale;
+      offsetY = app.screen.height / 2 - (viewport.center_y ?? 0) * scale;
+      userMovedCamera = true;
+      applyCamera();
+    }
+    updateLayoutEvidence();
+  } catch (error) {
+    if (error instanceof ApiFailure && error.status === 401) return;
+    layoutStatus.value = 'error';
+    console.error('World layout could not be loaded', error);
+  } finally {
+    layoutLoadingFor = null;
+  }
+}
+
+function updateLayoutEvidence(): void {
+  if (host.value === null) return;
+  host.value.dataset.layoutVersion = String(savedLayout?.layout_version ?? 0);
+  host.value.dataset.layoutStatus = layoutStatus.value;
+  host.value.dataset.cameraScale = scale.toFixed(3);
+  host.value.dataset.regionPositions = JSON.stringify(
+    Object.fromEntries(
+      [...placements].map(([id, placement]) => [id, { x: placement.x, y: placement.y }]),
+    ),
+  );
+}
+
+async function saveCurrentLayout(): Promise<void> {
+  if (layoutSaveRunning) {
+    layoutSavePending = true;
+    return;
+  }
+  if (state.user === null || placements.size === 0 || app === null) return;
+  layoutSaveRunning = true;
+  layoutSavePending = false;
+  layoutStatus.value = 'saving';
+  updateLayoutEvidence();
+  try {
+    const response = await api.saveWorldLayout({
+      regions: [...placements.values()].map((placement) => ({
+        region_id: placement.region.region_id,
+        x: Math.round(placement.x * 100) / 100,
+        y: Math.round(placement.y * 100) / 100,
+      })),
+      viewport: {
+        zoom: scale,
+        center_x: (app.screen.width / 2 - offsetX) / scale,
+        center_y: (app.screen.height / 2 - offsetY) / scale,
+      },
+      expected_version: savedLayout?.layout_version ?? 0,
+    });
+    savedLayout = response.layout;
+    layoutStatus.value = 'saved';
+  } catch (error) {
+    layoutStatus.value = 'error';
+    if (error instanceof ApiFailure && error.status === 409) await loadSavedLayout(true);
+    else console.error('World layout could not be saved', error);
+  } finally {
+    updateLayoutEvidence();
+    layoutSaveRunning = false;
+    if (layoutSavePending) void saveCurrentLayout();
+  }
+}
+
+function scheduleLayoutSave(): void {
+  if (layoutSaveTimer !== null) clearTimeout(layoutSaveTimer);
+  layoutSaveTimer = setTimeout(() => {
+    layoutSaveTimer = null;
+    void saveCurrentLayout();
+  }, 500);
+}
+
 function layout(regions: readonly Region[]): void {
   placements.clear();
   const sorted = [...regions].sort((a, b) =>
@@ -601,6 +704,11 @@ function layout(regions: readonly Region[]): void {
         : kind === 'virtual'
           ? 188
           : 230;
+    const saved = savedLayout?.regions.find((item) => item.region_id === region.region_id);
+    if (saved !== undefined) {
+      x = saved.x;
+      y = saved.y;
+    }
     placements.set(region.region_id, {
       region,
       x,
@@ -636,7 +744,13 @@ function rebuildRegions(): void {
       .poly(diamond(placement.x, placement.y + 20, placement.rx + 18, placement.ry + 18))
       .fill({ color: 0x000000, alpha: 0.001 });
     hit.eventMode = 'static';
-    hit.cursor = 'pointer';
+    hit.cursor = 'grab';
+    hit.on('pointerdown', (event) => {
+      draggingRegionId = placement.region.region_id;
+      pointerDown = false;
+      pointerMoved = false;
+      event.stopPropagation();
+    });
     hit.on('pointerover', () => {
       hoverRegionId = placement.region.region_id;
       container.scale.set(1.018);
@@ -966,6 +1080,7 @@ function syncScene(): void {
 
   syncAgents();
   rebuildLinksIfLinksChanged(view);
+  updateLayoutEvidence();
 }
 
 let linksSignature = '';
@@ -1084,10 +1199,12 @@ function zoomAt(factor: number, anchor?: { x: number; y: number }): void {
 
 function zoomIn(): void {
   zoomAt(1.22);
+  scheduleLayoutSave();
 }
 
 function zoomOut(): void {
   zoomAt(1 / 1.22);
+  scheduleLayoutSave();
 }
 
 function resetView(): void {
@@ -1132,7 +1249,7 @@ function tick(now: number): void {
 
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
-  pointerDown = true;
+  pointerDown = draggingRegionId === null;
   pointerMoved = false;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
@@ -1140,12 +1257,27 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (!pointerDown) return;
+  if (!pointerDown && draggingRegionId === null) return;
   const dx = event.clientX - lastPointerX;
   const dy = event.clientY - lastPointerY;
   if (Math.abs(dx) + Math.abs(dy) > 3) pointerMoved = true;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
+  if (draggingRegionId !== null) {
+    const placement = placements.get(draggingRegionId);
+    if (placement !== undefined) {
+      placement.x += dx / scale;
+      placement.y += dy / scale;
+      const visual = regionVisuals.get(draggingRegionId);
+      if (visual !== undefined) {
+        visual.container.x += dx / scale;
+        visual.container.y += dy / scale;
+      }
+      syncAgents();
+      updateLayoutEvidence();
+    }
+    return;
+  }
   offsetX += dx;
   offsetY += dy;
   userMovedCamera = true;
@@ -1153,7 +1285,13 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  const wasDraggingRegion = draggingRegionId !== null;
+  draggingRegionId = null;
   pointerDown = false;
+  if (pointerMoved && state.view !== null) {
+    if (wasDraggingRegion) rebuildLinks(state.view);
+    scheduleLayoutSave();
+  }
   (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
 }
 
@@ -1165,19 +1303,37 @@ function onWheel(event: WheelEvent): void {
     x: event.clientX - rect.left,
     y: event.clientY - rect.top,
   });
+  scheduleLayoutSave();
+}
+
+function installCanvasCompatibleWhiteTexture(): void {
+  if (Texture.WHITE.source.resource instanceof HTMLCanvasElement) return;
+  // Pixi 8.23's BufferImageSource works on the GPU, but Canvas text requires an image/canvas
+  // resource for createPattern. Keep the public Texture API and provide the equivalent white pixel.
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const context = canvas.getContext('2d');
+  if (context === null) throw new Error('Canvas2D is required for world labels');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, 1, 1);
+  GraphicsContext.defaultFillStyle.matrix = new Matrix();
+  Texture.WHITE = Texture.from(canvas) as typeof Texture.WHITE;
 }
 
 onMounted(async () => {
   if (host.value === null) return;
   app = new Application();
   try {
+    installCanvasCompatibleWhiteTexture();
     await app.init({
       backgroundAlpha: 0,
       antialias: true,
       resolution: Math.min(window.devicePixelRatio, 2),
       autoDensity: true,
     });
-  } catch {
+  } catch (error) {
+    console.error('World canvas initialization failed', error);
     app = null;
     canvasFailed.value = true;
     return;
@@ -1220,12 +1376,17 @@ onMounted(async () => {
   resizeObserver.observe(host.value);
   app.renderer.resize(Math.max(1, host.value.clientWidth), Math.max(1, host.value.clientHeight));
   syncScene();
+  updateLayoutEvidence();
+  void loadSavedLayout();
   animationFrame = requestAnimationFrame(tick);
 });
 
 watch(
-  () => state.view?.as_of_sequence,
-  () => syncScene(),
+  () => [state.view?.as_of_sequence, state.user?.id],
+  ([, principal], previous) => {
+    if (principal !== previous?.[1] && principal !== undefined) void loadSavedLayout();
+    else syncScene();
+  },
 );
 watch(
   () => [state.selectedRegionId, state.selectedAgentId],
@@ -1246,6 +1407,11 @@ watch(
 
 onBeforeUnmount(() => {
   disposed = true;
+  if (layoutSaveTimer !== null) {
+    clearTimeout(layoutSaveTimer);
+    layoutSaveTimer = null;
+    void saveCurrentLayout();
+  }
   if (animationFrame !== null) cancelAnimationFrame(animationFrame);
   animationFrame = null;
   resizeObserver?.disconnect();
@@ -1368,6 +1534,16 @@ onBeforeUnmount(() => {
 
     <p v-if="canvasFailed && !state.listMode" class="scene-fallback" role="status">
       浏览器未能启动 WebGL 画布。世界投影仍然可用；请刷新或使用正式列表视图。
+    </p>
+
+    <p v-if="!state.listMode && layoutStatus !== 'idle'" class="layout-status" role="status">
+      {{
+        layoutStatus === 'saving'
+          ? '保存中'
+          : layoutStatus === 'saved'
+            ? '布局已保存'
+            : '布局保存失败'
+      }}
     </p>
 
     <p v-if="!state.listMode" class="scene-readout p-mono" aria-hidden="true">
@@ -1705,6 +1881,20 @@ onBeforeUnmount(() => {
   background: rgba(35, 27, 13, 0.9);
   color: var(--p-amber);
   font-size: 11.5px;
+}
+
+.layout-status {
+  position: absolute;
+  right: 24px;
+  top: 96px;
+  z-index: 4;
+  margin: 0;
+  padding: 5px 9px;
+  border: 1px solid rgba(139, 198, 203, 0.14);
+  border-radius: 7px;
+  background: rgba(4, 14, 18, 0.75);
+  color: var(--p-dim);
+  font-size: 10px;
 }
 
 .scene-readout {

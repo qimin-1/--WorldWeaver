@@ -40,4 +40,22 @@ export {
   type RegionKind,
 } from './bundle.js';
 
-export { describeCodeProviderContract, type ContractHarness } from './contract.js';
+export type { ContractHarness } from './contract.js';
+
+export {
+  FilePiOperationStore,
+  DatabasePiOperationStore,
+  resolveCurrentPiTaskAttempt,
+  PiCodeProvider,
+  promptFor,
+  sessionIdFor,
+  type PiClient,
+  type PiEvent,
+  type PiOperation,
+  type PiOperationStore,
+  type PiProviderOptions,
+  type PiSessionState,
+} from './pi-provider.js';
+export { OfficialPiClient, type OfficialPiClientOptions } from './pi-official.js';
+export { JsonlFrameParser, piRpcArgs } from './pi-rpc.js';
+export { PI_BUNDLE } from './pi-bundle.js';

@@ -15,6 +15,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@world-harness/protocol": "workspace:*"
+    "@world-harness/protocol": "workspace:*",
+    "undici": "8.10.0"
   }
 }

@@ -46,6 +46,8 @@ export {
 
 export {
   admitTask,
+  admitNextTask,
+  nextQueuedTaskId,
   startTask,
   recordTaskProgress,
   completeTask,

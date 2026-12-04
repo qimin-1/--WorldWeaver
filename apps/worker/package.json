@@ -13,6 +13,8 @@
     "@world-harness/events": "workspace:*",
     "@world-harness/kernel": "workspace:*",
     "@world-harness/protocol": "workspace:*",
+    "@world-harness/tasks": "workspace:*",
+    "@world-harness/region-coding": "workspace:*",
     "pg": "^8.23.1"
   }
 }

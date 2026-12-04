@@ -213,6 +213,47 @@ export async function acknowledgeCancel(
     .set({ status: target, finishedAt: new Date(input.nowMs), updatedAt: new Date(input.nowMs) })
     .where(eq(tables.tasks.id, input.taskId));
 
+  if (task.currentAttemptId !== null) {
+    await tx
+      .update(tables.taskAttempts)
+      .set({
+        status: target,
+        result: {
+          status: target,
+          detail: input.detail ?? null,
+          external_operation_id:
+            input.outcome.status === 'result_unknown'
+              ? (input.outcome.externalOperationId ?? null)
+              : null,
+        },
+        finishedAt: new Date(input.nowMs),
+        updatedAt: new Date(input.nowMs),
+      })
+      .where(
+        and(
+          eq(tables.taskAttempts.id, task.currentAttemptId),
+          eq(tables.taskAttempts.tenantId, input.tenantId),
+        ),
+      );
+    const [attempt] = await tx
+      .select({ agentInstanceId: tables.taskAttempts.agentInstanceId })
+      .from(tables.taskAttempts)
+      .where(eq(tables.taskAttempts.id, task.currentAttemptId))
+      .limit(1);
+    if (attempt?.agentInstanceId !== null && attempt?.agentInstanceId !== undefined) {
+      await tx
+        .update(tables.agentInstances)
+        .set({
+          status: 'idle',
+          currentTaskId: null,
+          currentStep: null,
+          lastProgressAt: new Date(input.nowMs),
+          updatedAt: new Date(input.nowMs),
+        })
+        .where(eq(tables.agentInstances.id, attempt.agentInstanceId));
+    }
+  }
+
   const store = new EventStore(tx);
   await store.append(
     {

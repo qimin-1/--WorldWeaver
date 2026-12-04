@@ -15,8 +15,10 @@
  */
 
 import { countUnknownOperations } from '@world-harness/capabilities';
+import { FilesystemBlobStore, sweepExpiredArtifacts } from '@world-harness/artifacts';
 import {
   createTx,
+  EventStore,
   publishBatch,
   tables,
   withTransaction,
@@ -26,11 +28,13 @@ import {
 import { markStaleNodesOffline } from '@world-harness/nodes';
 import { countOpenApprovals, expireApprovals } from '@world-harness/policies';
 import { expireElapsedSessions } from '@world-harness/regions';
-import { ProtocolError } from '@world-harness/protocol';
+import { and, desc, eq } from 'drizzle-orm';
+import { ProtocolError, newId } from '@world-harness/protocol';
+import { admitTask, nextQueuedTaskId } from '@world-harness/tasks';
 import type { Pool } from 'pg';
 
 import { raiseAlertsForDailyCheck } from './alerts.js';
-import { runDailyCheck } from './maintenance.js';
+import { runDailyCheck, runWeeklyCheck } from './maintenance.js';
 
 export interface WorkerOptions {
   readonly db: Db;
@@ -39,6 +43,7 @@ export interface WorkerOptions {
   /** Missed-heartbeat window before a node is marked offline. Default 45s (three 15s beats). */
   readonly staleNodeAfterMs?: number;
   readonly outboxBatchSize?: number;
+  readonly artifactDir?: string;
   readonly nowMs?: () => number;
 }
 
@@ -51,6 +56,10 @@ export interface TenantSweep {
   readonly open_approvals: number;
   /** New alert rows created this tick; open duplicates are suppressed. */
   readonly alerts_raised: number;
+  readonly admitted_task_id: string | null;
+  readonly admission_reason: string | null;
+  readonly expired_artifacts: number;
+  readonly deleted_artifact_blobs: number;
 }
 
 export interface WorkerTickReport {
@@ -96,6 +105,51 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
       const openApprovals = await countOpenApprovals(tx, tenant.id);
       const checkReport = await runDailyCheck(tx, tenant.id, now);
       const alerts = await raiseAlertsForDailyCheck(tx, tenant.id, checkReport, now);
+      const candidateId = await nextQueuedTaskId(tx, { tenantId: tenant.id, nowMs: now });
+      const admission =
+        candidateId === null
+          ? null
+          : await admitTask(tx, { tenantId: tenant.id, taskId: candidateId, nowMs: now });
+      const retention = await sweepExpiredArtifacts(
+        tx,
+        new FilesystemBlobStore(options.artifactDir ?? './.data/artifacts'),
+        tenant.id,
+        now,
+      );
+      const [lastWeekly] = await tx
+        .select({ occurredAt: tables.events.occurredAt })
+        .from(tables.events)
+        .where(
+          and(
+            eq(tables.events.tenantId, tenant.id),
+            eq(tables.events.eventType, 'operations.weekly_reviewed'),
+          ),
+        )
+        .orderBy(desc(tables.events.globalSeq))
+        .limit(1);
+      if (lastWeekly === undefined || lastWeekly.occurredAt.getTime() <= now - 7 * 86_400_000) {
+        const report = await runWeeklyCheck(tx, tenant.id, now);
+        const occurredAt = new Date(now).toISOString();
+        await new EventStore(tx).append(
+          {
+            tenant_id: tenant.id,
+            event_type: 'operations.weekly_reviewed',
+            occurred_at: occurredAt,
+            received_at: occurredAt,
+            source: { kind: 'system', id: 'weekly-review' },
+            subject: { kind: 'tenant', id: tenant.id },
+            data: {
+              failure_leader_count: report.failure_leaders.length,
+              retries: report.retries,
+              user_feedback: report.user_feedback,
+              stale_knowledge: report.stale_knowledge,
+              stale_secret_grants: report.stale_secret_grants,
+              dependency_advisories: report.dependency_advisories,
+            },
+          },
+          newId(now),
+        );
+      }
       return {
         tenant_id: tenant.id,
         offline_nodes: offline,
@@ -104,6 +158,10 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
         unknown_operations: unknownOperations,
         open_approvals: openApprovals,
         alerts_raised: alerts.created,
+        admitted_task_id: admission?.reason === 'admitted' ? candidateId : null,
+        admission_reason: admission?.reason ?? null,
+        expired_artifacts: retention.expired,
+        deleted_artifact_blobs: retention.bytes_deleted,
       };
     });
     sweeps.push(sweep);

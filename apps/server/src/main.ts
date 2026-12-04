@@ -19,10 +19,15 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, lt, or } from 'drizzle-orm';
 import { Pool } from 'pg';
 
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from '@world-harness/identity';
+import {
+  registerCapability,
+  seedBuiltinCapabilities,
+  type CapabilityDefinition,
+} from '@world-harness/capabilities';
 import {
   activeModelProfile,
   createAgentDefinition,
@@ -56,6 +61,7 @@ import {
   tables,
   withTransaction,
   type Db,
+  type Tx,
 } from '@world-harness/events';
 import { buildWorldView, tasksInRegion } from '@world-harness/ui-projection';
 import { FilesystemBlobStore } from '@world-harness/artifacts';
@@ -78,9 +84,25 @@ import {
   sessionsInRegion,
   suspendAllSessions,
   suspendSessionsForTask,
+  updateRegionConfiguration,
+  type RegionConfigurationPatch,
 } from '@world-harness/regions';
-import { ProtocolError, newId, toErrorEnvelope, type EventEnvelope } from '@world-harness/protocol';
-import { decideApproval, revokeApproval } from '@world-harness/policies';
+import {
+  nextCreatedAtCursor,
+  parsePage,
+  ProtocolError,
+  newId,
+  toErrorEnvelope,
+  type EventEnvelope,
+  type Sensitivity,
+} from '@world-harness/protocol';
+import {
+  assertApprovalAccess,
+  assertApprovalDecisionAllowed,
+  canAccessApproval,
+  decideApproval,
+  revokeApproval,
+} from '@world-harness/policies';
 import {
   EncryptedFileSecretProvider,
   InMemorySecretProvider,
@@ -107,10 +129,27 @@ import {
 import {
   approveProposal as approveProjectProposal,
   candidatesFromNews,
-  createProposal as createProjectProposal,
+  evaluateRepository,
+  searchAndEvaluateDiscoveryQuery,
+  listDiscoveryCandidates,
+  PublicProjectSearcher,
   listProposals as listProjectProposals,
+  listDiscoveryQueries,
   rejectProposal as rejectProjectProposal,
+  saveDiscoveryQuery,
+  PublicRepositoryReader,
 } from '@world-harness/region-discovery';
+import {
+  approveReplica,
+  canaryReplica,
+  compareReplicaContract,
+  createReplicaSpec,
+  independentlyVerifyReplica,
+  listReplicaSpecs,
+  reviewReplicaSafety,
+  rollbackReplica,
+  runReplicaSandbox,
+} from '@world-harness/region-replica';
 import {
   applyOptimization,
   approveOptimization,
@@ -129,6 +168,7 @@ import {
   generatePackage,
   latestSandboxReport,
   listBlueprints,
+  listPackages,
   promoteToCanary,
   retire,
   runSandbox,
@@ -173,12 +213,24 @@ import {
   revokeSession,
   type SessionIdentity,
 } from './auth.js';
+import { ConfiguredModelRuntime, type ChatModelRuntime } from './model-runtime.js';
+import {
+  connectModelProvider,
+  disableModelProvider,
+  probeModelProvider,
+} from './model-provider-admin.js';
 import { registerReadApi } from './read-api.js';
+
+// Captured once when the module loads, which is process start for the server entry point. The
+// health response must describe the process lifetime, not the moment of the request.
+const PROCESS_STARTED_AT = new Date().toISOString();
 
 export interface ServerDeps {
   readonly config: AppConfig;
   readonly pool: Pool;
   readonly db: Db;
+  /** Optional explicit runtime for tests or an alternate provider deployment. */
+  readonly modelRuntime?: ChatModelRuntime;
 }
 
 /**
@@ -187,14 +239,8 @@ export interface ServerDeps {
  */
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const { config, pool, db } = deps;
-  const app = Fastify({
-    logger: { level: config.logging.level },
-    // Request bodies are small by design; a huge body is a mistake or an attack (§43.9).
-    bodyLimit: 1_000_000,
-  });
-
-  await app.register(fastifyCookie);
-  await app.register(fastifyWebsocket);
+  const tenantRows = await db.select({ id: tables.tenants.id }).from(tables.tenants);
+  for (const tenant of tenantRows) await seedBuiltinCapabilities(db, tenant.id);
 
   /**
    * The vault provider is chosen once, at boot (§23.1). Production without a key never reaches
@@ -204,6 +250,67 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     config.vault.key === null
       ? new InMemorySecretProvider()
       : new EncryptedFileSecretProvider({ directory: config.vault.dir, key: config.vault.key });
+
+  const modelRuntime =
+    deps.modelRuntime ??
+    new ConfiguredModelRuntime(
+      db,
+      config.models.provider,
+      config.models.allowExternalSensitiveData,
+      undefined,
+      vault,
+    );
+  if (modelRuntime instanceof ConfiguredModelRuntime) {
+    for (const tenant of tenantRows) await modelRuntime.ensureCatalogue(tenant.id);
+  }
+  const app = Fastify({
+    logger: { level: config.logging.level },
+    // Request bodies are small by design; a huge body is a mistake or an attack (§43.9).
+    bodyLimit: 1_000_000,
+  });
+
+  await app.register(fastifyCookie);
+  await app.register(fastifyWebsocket);
+
+  // Browser and API responses share the same security floor (§23.3, §43.10).
+  // Production assets are same-origin; inline styles are allowed for the canvas
+  // layout, while scripts, frames, objects and outbound form targets stay closed.
+  app.addHook('onSend', async (_request, reply) => {
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    );
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  });
+
+  // Cookie-authenticated writes need CSRF protection in addition to SameSite=Lax.
+  // Browser cross-site requests carry Fetch Metadata and/or Origin. Non-browser
+  // node/API clients do not, so the node credential protocol remains unchanged.
+  app.addHook('preHandler', async (request, reply) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
+    const fetchSite = request.headers['sec-fetch-site'];
+    if (fetchSite === 'cross-site') {
+      return reply
+        .code(403)
+        .send(
+          toErrorEnvelope(new ProtocolError('PERMISSION_DENIED', 'cross-site writes are refused')),
+        );
+    }
+    const origin = request.headers.origin;
+    if (origin === undefined) return;
+    const requestOrigin = `${request.protocol}://${request.host}`;
+    const allowed = new Set([requestOrigin, config.server.publicBaseUrl, ...config.cors.origins]);
+    if (!allowed.has(origin)) {
+      return reply
+        .code(403)
+        .send(
+          toErrorEnvelope(new ProtocolError('PERMISSION_DENIED', 'request origin is not allowed')),
+        );
+    }
+  });
 
   /**
    * Artifact bytes live outside PostgreSQL (§18.1). The local provider is the supported
@@ -237,7 +344,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     status: 'ok',
     service: 'world-harness',
     version: '0.1.0',
-    started_at: new Date().toISOString(),
+    started_at: PROCESS_STARTED_AT,
   }));
 
   // -------------------------------------------------------------------------
@@ -338,7 +445,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
    */
   app.get('/api/v1/auth/me', async (request) => {
     const identity = await identityOf(request);
-    return { user: identity === null ? null : identity };
+    return {
+      user:
+        identity === null
+          ? null
+          : { id: identity.userId, username: identity.username, role: identity.role },
+    };
   });
 
   // -------------------------------------------------------------------------
@@ -352,6 +464,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         viewerPrincipalId: identity.userId,
         // The viewer's clearance decides what the payload contains; the UI does not filter.
         maxSensitivity: identity.role === 'owner' ? 'sensitive' : 'internal',
+        viewerRole: identity.role,
       });
     } catch (err) {
       return fail(reply, err);
@@ -774,12 +887,120 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           );
         });
 
-        return { message_id: messageId, kind };
+        let assistant: { content: string; provider_slug: string; model: string } | undefined;
+        let modelError: { code: string; message: string } | undefined;
+        if (kind === 'query' || kind === 'suggestion') {
+          try {
+            const traceId = newId();
+            const completed = await modelRuntime.completeChat({
+              tenantId: identity.tenantId,
+              agentInstanceId: request.params.id,
+              taskId: null,
+              prompt: body,
+              sensitivity: 'internal',
+              traceId,
+            });
+            const assistantReply = {
+              content: completed.content,
+              provider_slug: completed.providerSlug,
+              model: completed.model,
+            };
+            assistant = assistantReply;
+
+            await withTransaction(pool, async (_tx, client) => {
+              const tx = createTx(client);
+              await tx
+                .update(tables.taskInbox)
+                .set({ claimedAt: new Date() })
+                .where(
+                  and(
+                    eq(tables.taskInbox.tenantId, identity.tenantId),
+                    eq(tables.taskInbox.id, messageId),
+                  ),
+                );
+              await tx.insert(tables.taskInbox).values({
+                id: newId(),
+                tenantId: identity.tenantId,
+                agentInstanceId: request.params.id,
+                taskId: null,
+                sessionId: identity.sessionId,
+                kind: 'assistant',
+                body: {
+                  text: assistantReply.content,
+                  from: request.params.id,
+                  role: 'assistant',
+                  provider_slug: assistantReply.provider_slug,
+                  model: assistantReply.model,
+                  model_request_trace: traceId,
+                },
+                claimedAt: new Date(),
+              });
+              await new EventStore(tx).append(
+                {
+                  tenant_id: identity.tenantId,
+                  event_type: 'agent.inbox_claimed',
+                  occurred_at: new Date().toISOString(),
+                  received_at: new Date().toISOString(),
+                  source: { kind: 'agent', id: request.params.id },
+                  subject: { kind: 'agent_message', id: messageId },
+                  agent_instance_id: request.params.id,
+                  data: { message_id: messageId, provider: assistantReply.provider_slug },
+                  principal_id: request.params.id,
+                },
+                newId(),
+              );
+            });
+          } catch (error) {
+            if (
+              error instanceof ProtocolError &&
+              ['PROVIDER_UNHEALTHY', 'VALIDATION_FAILED', 'VERSION_INCOMPATIBLE'].includes(
+                error.code,
+              )
+            ) {
+              modelError = { code: error.code, message: error.message };
+            } else {
+              throw error;
+            }
+          }
+        }
+
+        return {
+          message_id: messageId,
+          kind,
+          ...(assistant === undefined ? {} : { reply: assistant }),
+          ...(modelError === undefined ? {} : { model_error: modelError }),
+        };
       } catch (err) {
         return fail(reply, err);
       }
     },
   );
+
+  app.put<{
+    Params: { id: string };
+    Body: RegionConfigurationPatch & { expected_version?: number };
+  }>('/api/v1/regions/:id', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      if (typeof request.body?.expected_version !== 'number') {
+        throw new ProtocolError('VALIDATION_FAILED', 'expected_version is required');
+      }
+      const { expected_version: expectedVersion, ...patch } = request.body;
+      const updated = await withTransaction(pool, async (_tx, client) =>
+        updateRegionConfiguration(createTx(client), {
+          tenantId: identity.tenantId,
+          regionId: request.params.id,
+          expectedVersion,
+          patch,
+          actorId: identity.userId,
+        }),
+      );
+      return { region: updated };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
 
   // -------------------------------------------------------------------------
   // Region presence (§10.3, §29.2 `/regions/*`, §29.3 `POST /regions/{id}/enter`)
@@ -1096,6 +1317,23 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
+  app.post<{ Body: { definition?: CapabilityDefinition } }>(
+    '/api/v1/capabilities',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        if (request.body?.definition === undefined) {
+          throw new ProtocolError('VALIDATION_FAILED', 'capability definition is required');
+        }
+        const capability = await registerCapability(db, identity.tenantId, request.body.definition);
+        return reply.code(201).send({ capability });
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
   // -------------------------------------------------------------------------
   // Tasks
   // -------------------------------------------------------------------------
@@ -1159,27 +1397,37 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
-  app.get<{ Querystring: { status?: string; limit?: string } }>(
+  app.get<{ Querystring: { status?: string; limit?: string; cursor?: string } }>(
     '/api/v1/tasks',
     async (request, reply) => {
       try {
         const identity = requireIdentity(await identityOf(request));
-        const limit = Math.min(Number(request.query.limit ?? 50) || 50, 200);
+        const page = parsePage(request.query.limit, request.query.cursor);
 
         const conditions = [eq(tables.tasks.tenantId, identity.tenantId)];
         if (request.query.status !== undefined && request.query.status.length > 0) {
           conditions.push(eq(tables.tasks.status, request.query.status));
+        }
+        if (page.cursor !== null) {
+          const createdAt = new Date(page.cursor.created_at);
+          conditions.push(
+            or(
+              lt(tables.tasks.createdAt, createdAt),
+              and(eq(tables.tasks.createdAt, createdAt), lt(tables.tasks.id, page.cursor.id)),
+            )!,
+          );
         }
 
         const rows = await db
           .select()
           .from(tables.tasks)
           .where(and(...conditions))
-          .orderBy(desc(tables.tasks.createdAt))
-          .limit(limit);
+          .orderBy(desc(tables.tasks.createdAt), desc(tables.tasks.id))
+          .limit(page.limit + 1);
+        const visible = rows.slice(0, page.limit);
 
         return {
-          tasks: rows.map((task) => ({
+          tasks: visible.map((task) => ({
             id: task.id,
             title: task.title,
             status: task.status,
@@ -1189,6 +1437,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             finished_at: task.finishedAt?.toISOString() ?? null,
             spent_model_minor: Number(task.spentModelMinor),
           })),
+          next_cursor: nextCreatedAtCursor(visible[visible.length - 1], rows.length > page.limit),
         };
       } catch (err) {
         return fail(reply, err);
@@ -1388,6 +1637,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get('/api/v1/approvals', async (request, reply) => {
     try {
       const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
       const rows = await db
         .select()
         .from(tables.approvals)
@@ -1400,16 +1650,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         .orderBy(desc(tables.approvals.createdAt));
 
       return {
-        approvals: rows.map((approval) => ({
-          approval_id: approval.id,
-          task_id: approval.taskId,
-          capability: approval.capabilityName,
-          risk: approval.risk,
-          preview: approval.preview,
-          proposal_hash: approval.proposalHash,
-          expires_at: approval.expiresAt.toISOString(),
-          status: approval.status,
-        })),
+        approvals: rows
+          .filter((approval) => canAccessApproval(identity.role, approval.risk))
+          .map((approval) => ({
+            approval_id: approval.id,
+            task_id: approval.taskId,
+            capability: approval.capabilityName,
+            risk: approval.risk,
+            preview: approval.preview,
+            proposal_hash: approval.proposalHash,
+            expires_at: approval.expiresAt.toISOString(),
+            status: approval.status,
+          })),
       };
     } catch (err) {
       return fail(reply, err);
@@ -1433,7 +1685,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
 
       await withTransaction(pool, async (_tx, client) => {
-        await decideApproval(createTx(client), {
+        const tx = createTx(client);
+        const [approval] = await tx
+          .select({ risk: tables.approvals.risk })
+          .from(tables.approvals)
+          .where(
+            and(
+              eq(tables.approvals.tenantId, identity.tenantId),
+              eq(tables.approvals.id, request.params.id),
+            ),
+          )
+          .limit(1);
+        if (approval === undefined) {
+          throw new ProtocolError('APPROVAL_MISSING', 'no such approval');
+        }
+        assertApprovalDecisionAllowed(identity.role, approval.risk);
+        await decideApproval(tx, {
           tenantId: identity.tenantId,
           approvalId: request.params.id,
           decision,
@@ -1456,6 +1723,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get<{ Params: { id: string } }>('/api/v1/approvals/:id', async (request, reply) => {
     try {
       const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
       const [approval] = await db
         .select()
         .from(tables.approvals)
@@ -1471,6 +1739,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           .code(404)
           .send({ error: { code: 'VALIDATION_FAILED', message: 'approval not found' } });
       }
+      assertApprovalAccess(identity.role, approval.risk);
       return {
         approval: {
           approval_id: approval.id,
@@ -1497,15 +1766,27 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         const identity = requireIdentity(await identityOf(request));
         requireRole(identity, 'operator');
 
-        const revoked = await withTransaction(pool, async (_tx, client) =>
-          revokeApproval(createTx(client), {
+        const revoked = await withTransaction(pool, async (_tx, client) => {
+          const tx = createTx(client);
+          const [approval] = await tx
+            .select({ risk: tables.approvals.risk })
+            .from(tables.approvals)
+            .where(
+              and(
+                eq(tables.approvals.tenantId, identity.tenantId),
+                eq(tables.approvals.id, request.params.id),
+              ),
+            )
+            .limit(1);
+          if (approval !== undefined) assertApprovalAccess(identity.role, approval.risk);
+          return revokeApproval(tx, {
             tenantId: identity.tenantId,
             approvalId: request.params.id,
             actorId: identity.userId,
             reason: request.body?.reason ?? 'revoked by operator',
             nowMs: Date.now(),
-          }),
-        );
+          });
+        });
         if (!revoked) {
           return reply.code(409).send({
             error: {
@@ -1625,6 +1906,74 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         );
 
         return { secret };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Model API connection (§9, §23.1)
+  // -------------------------------------------------------------------------
+  app.post<{
+    Body: {
+      slug?: string;
+      display_name?: string;
+      base_url?: string;
+      model?: string;
+      api_key?: string;
+      max_sensitivity?: Sensitivity;
+    };
+  }>('/api/v1/models/providers', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'owner');
+      const body = request.body ?? {};
+      const result = await withTransaction(pool, async (_tx, client) =>
+        connectModelProvider(createTx(client), vault, {
+          tenantId: identity.tenantId,
+          actorId: identity.userId,
+          slug: body.slug ?? '',
+          displayName: body.display_name ?? '',
+          baseUrl: body.base_url ?? '',
+          model: body.model ?? '',
+          apiKey: body.api_key ?? '',
+          maxSensitivity: body.max_sensitivity ?? 'internal',
+        }),
+      );
+      return reply.code(201).send(result);
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{ Params: { slug: string } }>(
+    '/api/v1/models/providers/:slug/test',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        const result = await probeModelProvider(
+          db,
+          vault,
+          identity.tenantId,
+          request.params.slug,
+          config.models.provider,
+        );
+        return result;
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { slug: string } }>(
+    '/api/v1/models/providers/:slug/disable',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        return { provider: await disableModelProvider(db, identity.tenantId, request.params.slug) };
       } catch (err) {
         return fail(reply, err);
       }
@@ -2150,6 +2499,325 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
+  app.get('/api/v1/discovery/queries', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      return { queries: await listDiscoveryQueries(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Body: {
+      name?: string;
+      goal?: string;
+      topics?: string[];
+      techStack?: string[];
+      deployment?: string;
+      resourceLimit?: string;
+      licensePreference?: string[];
+      exclusions?: string[];
+      sources?: ('github' | 'gitee' | 'npm')[];
+    };
+  }>('/api/v1/discovery/queries', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const body = request.body ?? {};
+      if (!body.name || !body.goal) {
+        return fail(reply, new ProtocolError('VALIDATION_FAILED', 'name and goal are required'));
+      }
+      const query = await db.transaction(async (tx) =>
+        saveDiscoveryQuery(tx, {
+          tenantId: identity.tenantId,
+          name: body.name!,
+          goal: body.goal!,
+          ...(body.topics === undefined ? {} : { topics: body.topics }),
+          ...(body.techStack === undefined ? {} : { techStack: body.techStack }),
+          ...(body.deployment === undefined ? {} : { deployment: body.deployment }),
+          ...(body.resourceLimit === undefined ? {} : { resourceLimit: body.resourceLimit }),
+          ...(body.licensePreference === undefined
+            ? {}
+            : { licensePreference: body.licensePreference }),
+          ...(body.exclusions === undefined ? {} : { exclusions: body.exclusions }),
+          ...(body.sources === undefined ? {} : { sources: body.sources }),
+        }),
+      );
+      return reply.code(201).send({ query });
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>(
+    '/api/v1/discovery/queries/:id/candidates',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        return {
+          candidates: await listDiscoveryCandidates(db, identity.tenantId, request.params.id),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { limit?: number } }>(
+    '/api/v1/discovery/queries/:id/search',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        const limit = request.body?.limit ?? 5;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+          return fail(
+            reply,
+            new ProtocolError('VALIDATION_FAILED', 'limit must be an integer from 1 to 20'),
+          );
+        }
+        const result = await searchAndEvaluateDiscoveryQuery(
+          db,
+          new PublicProjectSearcher(),
+          new PublicRepositoryReader(),
+          { tenantId: identity.tenantId, queryId: request.params.id, limit },
+        );
+        return reply.code(201).send(result);
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { repoUrl?: string } }>(
+    '/api/v1/discovery/queries/:id/evaluate',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        if (request.body?.repoUrl === undefined) {
+          return fail(reply, new ProtocolError('VALIDATION_FAILED', 'repoUrl is required'));
+        }
+        const result = await evaluateRepository(db, new PublicRepositoryReader(), {
+          tenantId: identity.tenantId,
+          queryId: request.params.id,
+          repoUrl: request.body.repoUrl,
+        });
+        return reply.code(201).send(result);
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.get('/api/v1/replica/specs', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      return { specs: await listReplicaSpecs(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{ Body: { proposalId?: string; name?: string } }>(
+    '/api/v1/replica/specs/sample',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        const spec = await db.transaction(async (tx) =>
+          createReplicaSpec(tx, {
+            tenantId: identity.tenantId,
+            ...(request.body?.proposalId === undefined
+              ? {}
+              : { proposalId: request.body.proposalId }),
+            name: request.body?.name ?? 'Bounded text slug compatibility provider',
+            goal: 'Convert bounded text into a stable lowercase URL slug',
+            capability: 'text.slug.v1',
+            inputs: { text: 'string <= 4096 chars', maxLength: 'integer 1..64' },
+            outputs: { slug: 'lowercase ASCII words joined by hyphens' },
+            nonGoals: ['no network', 'no production writes', 'no upstream source reuse'],
+            compatibility: ['same fixtures', 'same empty-input failure', 'idempotent output'],
+            resourceLimits: { maxInputChars: 4096, maxOutputChars: 64, timeoutMs: 1000 },
+            dataBoundary: 'synthetic strings only; no user data',
+            licenseReview: {
+              source: 'public behaviour contract',
+              decision: 'clean_room_public_contract',
+              restrictions: ['no source', 'no assets', 'no trademarks'],
+            },
+            acceptance: [
+              'identical fixtures',
+              'independent verification',
+              'canary <=25%',
+              'rollback retained',
+            ],
+            necessityEvidence: [
+              {
+                candidate: 'existing capability catalogue',
+                failure: 'no text.slug.v1 provider exists',
+                evidence: 'region:catalog',
+              },
+            ],
+            createdBy: 'agent:replica-builder',
+          }),
+        );
+        return reply.code(201).send({ spec });
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  const replicaStage = async (
+    specId: string,
+    identity: SessionIdentity,
+    actorId: string,
+    run: (tx: Tx, input: { tenantId: string; specId: string; actorId: string }) => Promise<unknown>,
+  ) => db.transaction(async (tx) => run(tx, { tenantId: identity.tenantId, specId, actorId }));
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/replica/specs/:id/review',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            'agent:license-reviewer',
+            reviewReplicaSafety,
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/replica/specs/:id/sandbox',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            'agent:replica-builder',
+            runReplicaSandbox,
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/replica/specs/:id/compare',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            'agent:contract-runner',
+            compareReplicaContract,
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/replica/specs/:id/verify',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            'agent:independent-verifier',
+            independentlyVerifyReplica,
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/replica/specs/:id/approve',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            `user:${identity.userId}`,
+            approveReplica,
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { percent?: number } }>(
+    '/api/v1/replica/specs/:id/canary',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        const percent = request.body?.percent ?? 10;
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            `user:${identity.userId}`,
+            (tx, input) => canaryReplica(tx, { ...input, percent }),
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>(
+    '/api/v1/replica/specs/:id/rollback',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'owner');
+        const reason = request.body?.reason ?? '';
+        return {
+          spec: await replicaStage(
+            request.params.id,
+            identity,
+            `user:${identity.userId}`,
+            (tx, input) => rollbackReplica(tx, { ...input, reason }),
+          ),
+        };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
   app.get('/api/v1/discovery/proposals', async (request, reply) => {
     try {
       const identity = requireIdentity(await identityOf(request));
@@ -2159,54 +2827,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
-  app.post<{
-    Body: {
-      name?: string;
-      repoUrl?: string;
-      version?: string;
-      license?: string;
-      summary?: string;
-      dimensions?: Record<string, { score: number; evidence: string }>;
-      risks?: string[];
-      capabilities?: string[];
-      effortEstimate?: string;
-    };
-  }>('/api/v1/discovery/proposals', async (request, reply) => {
-    try {
-      const identity = requireIdentity(await identityOf(request));
-      requireRole(identity, 'operator');
-      const body = request.body ?? {};
-      if (!body.name || !body.repoUrl || !body.summary || !body.dimensions) {
-        return fail(
-          reply,
-          new ProtocolError(
-            'VALIDATION_FAILED',
-            'name, repoUrl, summary and dimensions are required',
-          ),
-        );
-      }
-
-      const proposal = await db.transaction(async (tx) =>
-        createProjectProposal(tx, {
-          tenantId: identity.tenantId,
-          name: body.name!,
-          repoUrl: body.repoUrl!,
-          summary: body.summary!,
-          dimensions: body.dimensions as Parameters<typeof createProjectProposal>[1]['dimensions'],
-          ...(body.version === undefined ? {} : { version: body.version }),
-          ...(body.license === undefined ? {} : { license: body.license }),
-          ...(body.risks === undefined ? {} : { risks: body.risks }),
-          ...(body.capabilities === undefined ? {} : { capabilities: body.capabilities }),
-          ...(body.effortEstimate === undefined ? {} : { effortEstimate: body.effortEstimate }),
-          raisedBy: { kind: 'user', ref: identity.userId },
-        }),
-      );
-
-      return reply.code(201).send({ proposal });
-    } catch (err) {
-      return fail(reply, err);
-    }
-  });
+  // Proposal scores are produced only by the saved-query evidence pipeline above.
 
   app.post<{ Params: { id: string } }>(
     '/api/v1/discovery/proposals/:id/approve',
@@ -2486,6 +3107,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
+  app.get('/api/v1/creator/packages', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      return { packages: await listPackages(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   app.post<{ Body: Partial<Parameters<typeof createBlueprint>[1]> & { tenantId?: never } }>(
     '/api/v1/creator/blueprints',
     async (request, reply) => {
@@ -2653,7 +3283,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         const identity = requireIdentity(await identityOf(request));
         requireRole(identity, 'operator');
         return await db.transaction(async (tx) =>
-          activate(tx, { tenantId: identity.tenantId, blueprintId: request.params.id }),
+          activate(tx, {
+            tenantId: identity.tenantId,
+            blueprintId: request.params.id,
+            requestedBy: identity.userId,
+          }),
         );
       } catch (err) {
         return fail(reply, err);
@@ -3031,6 +3665,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
               tenantId: identity.tenantId,
               viewerPrincipalId: identity.userId,
               maxSensitivity: identity.role === 'owner' ? 'sensitive' : 'internal',
+              viewerRole: identity.role,
             });
             // Only push when something changed: a quiet world should not spin the CPU or the wire.
             if (view.as_of_sequence === lastSequence) return;
@@ -3129,6 +3764,7 @@ function httpStatusFor(code: string): number {
       return 403;
     case 'TOOL_LEASE_CONFLICT':
     case 'IDEMPOTENCY_CONFLICT':
+    case 'VERSION_CONFLICT':
     case 'APPROVAL_STALE':
     case 'APPROVAL_MISSING':
       return 409;
@@ -3202,6 +3838,7 @@ export async function ensureBootstrap(
     });
   }
 
+  await seedBuiltinCapabilities(db, tenantId);
   return { tenantId, userId };
 }
 
@@ -3235,6 +3872,7 @@ export async function main(): Promise<void> {
         pool,
         sink: jsonLineSink((line) => process.stdout.write(`${line}\n`)),
         intervalMs: config.worker.intervalMs,
+        artifactDir: config.artifacts.localDir,
         onError: (err) => {
           process.stderr.write(
             `worker tick failed: ${err instanceof Error ? err.message : String(err)}\n`,

@@ -46,6 +46,8 @@ export interface ModelRoute {
   readonly model: string;
   /** Highest data sensitivity this route may process (§9.2). */
   readonly maxSensitivity: Sensitivity;
+  /** Whether this route sends data to an external service. */
+  readonly external?: boolean;
   /** Relative cost used for ordering; lower is preferred. */
   readonly costRank: number;
   readonly enabled: boolean;
@@ -53,6 +55,8 @@ export interface ModelRoute {
 
 export interface GatewayOptions {
   readonly routes: readonly ModelRoute[];
+  /** Global opt-in for sending sensitive/secret data to external routes (§41.1). */
+  readonly allowExternalSensitiveData?: boolean;
   /** Global in-flight ceiling across every provider and model. */
   readonly globalLimit?: number;
   readonly perRouteLimit?: number;
@@ -97,6 +101,7 @@ export class ModelGateway {
   private readonly routes: readonly ModelRoute[];
   private readonly semaphores: SemaphoreRegistry;
   private readonly breakers = new BreakerRegistry();
+  private readonly allowExternalSensitiveData: boolean;
   private readonly globalLimit: number;
   private readonly perRouteLimit: number;
   private readonly acquireWaitMs: number;
@@ -109,6 +114,7 @@ export class ModelGateway {
       throw new Error('ModelGateway requires at least one route');
     }
     this.routes = options.routes;
+    this.allowExternalSensitiveData = options.allowExternalSensitiveData ?? false;
     this.globalLimit = options.globalLimit ?? 8;
     this.perRouteLimit = options.perRouteLimit ?? 4;
     this.acquireWaitMs = options.acquireWaitMs ?? 30_000;
@@ -383,6 +389,14 @@ export class ModelGateway {
 
         // Privacy gate: the route must be cleared for this data (§9.2).
         if (SENSITIVITY_RANK[request.sensitivity] > SENSITIVITY_RANK[route.maxSensitivity]) {
+          return false;
+        }
+
+        if (
+          route.external === true &&
+          !this.allowExternalSensitiveData &&
+          (request.sensitivity === 'sensitive' || request.sensitivity === 'secret')
+        ) {
           return false;
         }
 

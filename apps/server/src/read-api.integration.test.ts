@@ -7,6 +7,9 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { Pool } from 'pg';
 import type { FastifyInstance } from 'fastify';
@@ -117,11 +120,11 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     }
   });
 
-  async function login(): Promise<string> {
+  async function login(username = 'owner'): Promise<string> {
     const response = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { username: 'owner', password: OWNER_PASSWORD, tenant: tenantSlug },
+      payload: { username, password: OWNER_PASSWORD, tenant: tenantSlug },
     });
     expect(response.statusCode).toBe(200);
     const cookie = response.cookies.find((item) => item.name === 'wh_session');
@@ -157,7 +160,7 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(blueprint.json()).toMatchObject({ name: 'RegionBlueprint' });
   });
 
-  it('serves empty model, capability and observation catalogues before any data', async () => {
+  it('serves the built-in capability catalogue and empty optional data surfaces', async () => {
     const cookie = await login();
     const templates = await app.inject({
       method: 'GET',
@@ -167,6 +170,10 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(templates.statusCode).toBe(200);
     expect(templates.json()).toMatchObject({ problems: [] });
     expect(templates.json<{ templates: unknown[] }>().templates).toHaveLength(21);
+    expect(templates.json()).toMatchObject({
+      current_template_count: 17,
+      retained_template_count: 4,
+    });
 
     for (const url of [
       '/api/v1/models/providers',
@@ -185,12 +192,20 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
       '/api/v1/nodes',
       '/api/v1/world/layout',
       '/api/v1/operations/daily-check',
+      '/api/v1/operations/weekly-check',
       '/api/v1/metrics',
       '/api/v1/alerts',
     ]) {
       const response = await app.inject({ method: 'GET', url, headers: { cookie } });
       expect(response.statusCode, `${url}: ${response.body}`).toBe(200);
     }
+
+    const capabilities = await app.inject({
+      method: 'GET',
+      url: '/api/v1/capabilities',
+      headers: { cookie },
+    });
+    expect(capabilities.json<{ capabilities: unknown[] }>().capabilities).toHaveLength(11);
 
     const usage = await app.inject({
       method: 'GET',
@@ -286,6 +301,113 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(lineage.statusCode, lineage.body).toBe(200);
     expect(lineage.json()).toMatchObject({
       lineage: { type: 'memory', sources: ['task:task-lineage', 'artifact:artifact-lineage'] },
+    });
+  });
+
+  it('routes account deletion previews, confirmation binding and cross-region transfer approval', async () => {
+    const cookie = await login();
+    const targetId = newId();
+    const secondOwnerId = newId();
+    const { hashPassword } = await import('@world-harness/identity');
+    await db.insert(tables.users).values([
+      {
+        id: targetId,
+        tenantId,
+        username: 'deletion-target',
+        passwordHash: await hashPassword(OWNER_PASSWORD),
+        displayName: 'Deletion target',
+        role: 'operator',
+      },
+      {
+        id: secondOwnerId,
+        tenantId,
+        username: 'second-owner',
+        passwordHash: await hashPassword(OWNER_PASSWORD),
+        displayName: 'Second owner',
+        role: 'owner',
+      },
+    ]);
+    const deletion = await app.inject({
+      method: 'POST',
+      url: '/api/v1/data/deletion-requests',
+      headers: { cookie },
+      payload: { target_user_id: targetId },
+    });
+    expect(deletion.statusCode, deletion.body).toBe(201);
+    const { request_id: deletionId, preview } = deletion.json<{
+      request_id: string;
+      preview: { confirmation_hash: string };
+    }>();
+    const wrong = await app.inject({
+      method: 'POST',
+      url: `/api/v1/data/deletion-requests/${deletionId}/execute`,
+      headers: { cookie },
+      payload: { confirmation_hash: 'forged' },
+    });
+    expect(wrong.statusCode).toBe(400);
+    const executed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/data/deletion-requests/${deletionId}/execute`,
+      headers: { cookie },
+      payload: { confirmation_hash: preview.confirmation_hash },
+    });
+    expect(executed.statusCode, executed.body).toBe(200);
+
+    const targetRegion = newId();
+    await db.insert(tables.regions).values({
+      id: targetRegion,
+      tenantId,
+      slug: `transfer-${targetRegion.slice(0, 8)}`,
+      displayName: 'Transfer target',
+      kind: 'virtual',
+      desiredState: 'active',
+      actualState: 'active',
+      currentVersion: 1,
+      health: 'healthy',
+    });
+    const blobRoot = await mkdtemp(join(tmpdir(), 'wh-api-transfer-'));
+    const artifact = await db.transaction((tx) =>
+      storeArtifact(tx, new FilesystemBlobStore(blobRoot), {
+        tenantId,
+        createdBy: secondOwnerId,
+        bytes: new TextEncoder().encode('synthetic shared report'),
+        mediaType: 'text/plain',
+        sensitivity: 'private',
+      }),
+    );
+    const transfer = await app.inject({
+      method: 'POST',
+      url: '/api/v1/data/transfers',
+      headers: { cookie },
+      payload: {
+        artifact_id: artifact.id,
+        from_region_id: regionId,
+        to_region_id: targetRegion,
+        purpose: 'review synthetic evidence',
+      },
+    });
+    expect(transfer.statusCode, transfer.body).toBe(201);
+    const transferId = transfer.json<{ transfer: { id: string } }>().transfer.id;
+    const selfApproved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/data/transfers/${transferId}/approve`,
+      headers: { cookie },
+    });
+    expect(selfApproved.statusCode).toBe(403);
+    const secondCookie = await login('second-owner');
+    const approved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/data/transfers/${transferId}/approve`,
+      headers: { cookie: secondCookie },
+    });
+    expect(approved.statusCode, approved.body).toBe(200);
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/data/transfers/${transferId}/complete`,
+      headers: { cookie: secondCookie },
+    });
+    expect(completed.json()).toMatchObject({
+      reference: { artifact_ref: artifact.id, to_region_id: targetRegion },
     });
   });
 
@@ -1316,5 +1438,44 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
     expect(list.json<{ memories: unknown[] }>().memories).toHaveLength(0);
 
     await cleanTenant(db, other.tenantId);
+  });
+
+  it('updates region configuration only with the expected version (§39.2)', async () => {
+    const cookie = await login();
+    const success = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/regions/${regionId}`,
+      headers: { cookie },
+      payload: {
+        expected_version: 1,
+        display_name: 'Configured region',
+        desired_state: 'paused',
+        capacity: { max_workers: 3, max_observers: 9 },
+      },
+    });
+    expect(success.statusCode, success.body).toBe(200);
+    const updated = success.json<{ region: { version: number; current_version: number } }>().region;
+    expect(updated).toMatchObject({ version: 2, current_version: 2 });
+    const [region] = await db.select().from(tables.regions).where(eq(tables.regions.id, regionId));
+    expect(region).toMatchObject({ displayName: 'Configured region', currentVersion: 2 });
+    const versions = await db
+      .select()
+      .from(tables.regionVersions)
+      .where(eq(tables.regionVersions.regionId, regionId));
+    expect(versions).toHaveLength(2);
+
+    const stale = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/regions/${regionId}`,
+      headers: { cookie },
+      payload: { expected_version: 1, display_name: 'Stale overwrite' },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ error: { code: 'VERSION_CONFLICT' } });
+    const [afterConflict] = await db
+      .select()
+      .from(tables.regions)
+      .where(eq(tables.regions.id, regionId));
+    expect(afterConflict!.displayName).toBe('Configured region');
   });
 });

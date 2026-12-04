@@ -63,6 +63,29 @@ describe('ModelGateway — routing and privacy (§9.2)', () => {
     expect(provider.received()).toHaveLength(0);
   });
 
+  it('enforces the external-sensitive-data switch before contacting a provider', async () => {
+    const provider = new FakeProvider({ slug: 'external' });
+    provider.script({ kind: 'text', content: 'approved route' });
+    const sensitiveRequest = request({ sensitivity: 'sensitive' });
+    const budget = { remainingMinor: 100, spentMinor: 0 };
+    const externalRoute = route(provider, { external: true });
+
+    const refused = new ModelGateway({ routes: [externalRoute], sleep: noSleep });
+    await expect(refused.call({ request: sensitiveRequest, budget })).rejects.toMatchObject({
+      code: 'VERSION_INCOMPATIBLE',
+    });
+    expect(provider.received()).toHaveLength(0);
+
+    const allowed = new ModelGateway({
+      routes: [externalRoute],
+      allowExternalSensitiveData: true,
+      sleep: noSleep,
+    });
+    await expect(allowed.call({ request: sensitiveRequest, budget })).resolves.toMatchObject({
+      content: 'approved route',
+    });
+  });
+
   it('picks the cheaper of two equally cleared providers', async () => {
     const cheap = new FakeProvider({ slug: 'cheap' });
     const pricey = new FakeProvider({ slug: 'pricey' });

@@ -25,6 +25,26 @@ const summary = computed(
   () => state.view?.world.agents.find((agent) => agent.agent_instance_id === props.agentId) ?? null,
 );
 
+const canOperate = computed(() => state.user?.role === 'owner' || state.user?.role === 'operator');
+
+async function togglePause(): Promise<void> {
+  if (summary.value === null || sending.value) return;
+  sending.value = true;
+  error.value = null;
+  try {
+    if (summary.value.activity === 'paused') await api.resumeAgent(props.agentId);
+    else await api.pauseAgent(props.agentId);
+    notice.value =
+      summary.value.activity === 'paused' ? '已恢复智能体。' : '已暂停智能体的新步骤。';
+    await worldStore.refresh();
+    await load();
+  } catch (err) {
+    error.value = err instanceof ApiFailure ? humanError(err, '控制操作失败') : '控制操作失败';
+  } finally {
+    sending.value = false;
+  }
+}
+
 const regionName = computed(() => {
   const regionId = summary.value?.region_id;
   if (regionId === null || regionId === undefined) return null;
@@ -54,9 +74,11 @@ async function send(): Promise<void> {
     draft.value = '';
     // Say what actually happens to the message; it is queued until the agent's next safe step.
     notice.value =
-      result.kind === 'control'
-        ? '控制指令已入队——控制面会立即处理。'
-        : `消息已归类为「${label(result.kind)}」，将在智能体下一个安全步骤处理。`;
+      result.model_error !== undefined
+        ? `消息已入库；模型未接入：${result.model_error.message}`
+        : result.kind === 'control'
+          ? '控制指令已入队——控制面会立即处理。'
+          : `消息已归类为「${label(result.kind)}」，将在智能体下一个安全步骤处理。`;
     await load();
     await worldStore.refresh();
   } catch (err) {
@@ -80,9 +102,14 @@ watch(() => state.view?.as_of_sequence, load);
           {{ label(summary?.role ?? detail?.agent.role) }} · {{ props.agentId.slice(0, 8) }}
         </p>
       </div>
-      <span v-if="summary" class="chip" :class="`a-${summary.activity}`">
-        <span class="dot activity-dot"></span>{{ label(summary.activity) }}
-      </span>
+      <div v-if="canOperate && summary" class="head-actions">
+        <button class="ghost" :disabled="sending" @click="togglePause">
+          {{ summary.activity === 'paused' ? '恢复智能体' : '暂停智能体' }}
+        </button>
+        <span class="chip" :class="`a-${summary.activity}`">
+          <span class="dot activity-dot"></span>{{ label(summary.activity) }}
+        </span>
+      </div>
     </header>
 
     <section v-if="summary" class="facts">
@@ -135,7 +162,7 @@ watch(() => state.view?.as_of_sequence, load);
       </ul>
     </section>
 
-    <section class="composer">
+    <section v-if="canOperate" class="composer">
       <label for="msg" class="section-title">给智能体发消息</label>
       <textarea
         id="msg"
@@ -173,6 +200,12 @@ watch(() => state.view?.as_of_sequence, load);
 
 .head h2 {
   font-size: 16px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .facts {

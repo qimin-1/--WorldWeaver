@@ -75,6 +75,25 @@ describe('loadConfig — happy path', () => {
     expect(Object.isFrozen(config)).toBe(true);
   });
 
+  it('loads one complete model provider and redacts its runtime credential', () => {
+    const marker = ['test', 'only', 'model', 'credential'].join('-');
+    const config = loadConfig({
+      ...baseEnv(),
+      WH_MODEL_PROVIDER_SLUG: 'local-gateway',
+      WH_MODEL_BASE_URL: 'https://models.example.invalid/v1',
+      WH_MODEL_API_KEY: marker,
+      WH_MODEL_NAME: 'chat-model',
+      WH_MODEL_MAX_SENSITIVITY: 'sensitive',
+    });
+    expect(config.models.provider).toMatchObject({
+      slug: 'local-gateway',
+      model: 'chat-model',
+      external: true,
+      maxSensitivity: 'sensitive',
+    });
+    expect(JSON.stringify(describeConfig(config))).not.toContain(marker);
+  });
+
   it('reports s3 as unconfigured when the provider is local', () => {
     expect(loadConfig(baseEnv()).artifacts.s3).toEqual({ configured: false });
   });
@@ -112,6 +131,16 @@ describe('loadConfig — rejects unsafe or incomplete input (§32.2)', () => {
 
   it('rejects an out-of-range port', () => {
     expect(() => loadConfig({ ...baseEnv(), WH_SERVER_PORT: '70000' })).toThrow(ConfigError);
+  });
+
+  it('rejects a partially configured model provider', () => {
+    expect(() =>
+      loadConfig({
+        ...baseEnv(),
+        WH_MODEL_PROVIDER_SLUG: 'partial',
+        WH_MODEL_BASE_URL: 'https://models.example.invalid/v1',
+      }),
+    ).toThrow(/must be configured together/);
   });
 
   it('rejects a TTL ordering that would let a session outlive its cap', () => {

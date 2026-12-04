@@ -4,11 +4,15 @@
  * Covers the three layers separately: URL literal checks, DNS resolution, and redirects.
  */
 
+import { createServer } from 'node:http';
+
 import { describe, expect, it } from 'vitest';
+import { fetch as undiciFetch } from 'undici';
 
 import { ProtocolError } from '@world-harness/protocol';
 
 import { assertSafeHttpUrl, isPublicAddress, safeFetch, type LookupAll } from './index.js';
+import { __ssrfTest } from './safe-fetch.js';
 
 const publicLookup: LookupAll = async () => [{ address: '93.184.216.34', family: 4 }];
 
@@ -142,5 +146,28 @@ describe('safeFetch (T-05)', () => {
         },
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
+
+  it('pins the checked address into the real socket instead of resolving again', async () => {
+    const server = createServer((_request, response) => {
+      response.end('pinned');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('missing test port');
+
+    // The hostname is intentionally not DNS-resolvable. Only the already-pinned
+    // loopback address can make this request succeed.
+    __ssrfTest.pin('rebind.invalid', [{ address: '127.0.0.1', family: 4 }]);
+    try {
+      const response = await undiciFetch(`http://rebind.invalid:${address.port}/`, {
+        dispatcher: __ssrfTest.dispatcher,
+      });
+      expect(await response.text()).toBe('pinned');
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error === undefined ? resolve() : reject(error))),
+      );
+    }
   });
 });

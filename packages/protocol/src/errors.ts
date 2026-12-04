@@ -17,6 +17,7 @@ export const ERROR_CODES = [
   // concurrency
   'TOOL_LEASE_CONFLICT',
   'IDEMPOTENCY_CONFLICT',
+  'VERSION_CONFLICT',
   // state freshness & validation
   'STALE_OBSERVATION',
   'VALIDATION_FAILED',
@@ -82,6 +83,7 @@ export const RETRY_POLICY: Readonly<Record<ErrorCode, RetryPolicy>> = {
   PRESENCE_SESSION_EXPIRED: { kind: 'no_retry' },
   TOOL_LEASE_CONFLICT: { kind: 'queue' },
   IDEMPOTENCY_CONFLICT: { kind: 'no_retry' },
+  VERSION_CONFLICT: { kind: 'no_retry' },
   STALE_OBSERVATION: { kind: 'no_retry' },
   VALIDATION_FAILED: { kind: 'no_retry' },
   PROVIDER_UNHEALTHY: { kind: 'retry', baseDelayMs: 2_000, maxAttempts: 3 },

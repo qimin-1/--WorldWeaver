@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@world-harness/events": "workspace:*",
+    "@world-harness/net": "workspace:*",
     "@world-harness/protocol": "workspace:*",
     "drizzle-orm": "^0.45.4"
   }

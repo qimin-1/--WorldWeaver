@@ -32,7 +32,27 @@ async function decide(approval: ApprovalDetail, decision: 'approve' | 'reject'):
   busy.value = approval.approval_id;
   error.value = null;
   try {
-    await api.decide(approval.approval_id, decision, approval.proposal_hash);
+    // The list is only a summary. Re-read the authoritative preview immediately before
+    // deciding; a changed hash requires a fresh review instead of approving stale content.
+    const fresh = (await api.approval(approval.approval_id)).approval;
+    if (fresh.proposal_hash !== approval.proposal_hash) {
+      const index = approvals.value.findIndex((item) => item.approval_id === approval.approval_id);
+      if (index >= 0) approvals.value[index] = fresh;
+      throw new ApiFailure(409, {
+        code: 'APPROVAL_STALE',
+        message: '预览已变化，请重新核对后再决定',
+        retryable: false,
+      });
+    }
+    if (secondsLeft(fresh.expires_at) <= 0 || fresh.status !== 'awaiting_user') {
+      await load();
+      throw new ApiFailure(409, {
+        code: 'APPROVAL_STALE',
+        message: '该审批已过期或已处理',
+        retryable: false,
+      });
+    }
+    await api.decide(fresh.approval_id, decision, fresh.proposal_hash);
     await load();
     await worldStore.refresh();
   } catch (err) {
@@ -90,14 +110,14 @@ watch(() => state.view?.as_of_sequence, load);
       <div class="actions">
         <button
           class="primary"
-          :disabled="busy === approval.approval_id"
+          :disabled="busy === approval.approval_id || secondsLeft(approval.expires_at) <= 0"
           @click="decide(approval, 'approve')"
         >
           批准此提案
         </button>
         <button
           class="danger"
-          :disabled="busy === approval.approval_id"
+          :disabled="busy === approval.approval_id || secondsLeft(approval.expires_at) <= 0"
           @click="decide(approval, 'reject')"
         >
           拒绝

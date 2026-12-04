@@ -1,0 +1,17 @@
+[Unit]
+Description=World Harness encrypted database and artifact backup
+Requires=postgresql.service
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/srv/world-harness/app/deploy/backup-encrypted.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/var/backups/world-harness
+ReadOnlyPaths=/root/.world-harness /srv/world-harness/app/.data/artifacts

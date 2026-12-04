@@ -30,6 +30,7 @@ const hasDock = computed(
     state.showWork ||
     state.showCreator ||
     state.showDevices ||
+    state.showConnections ||
     state.selectedRegionId !== null,
 );
 
@@ -86,6 +87,11 @@ function fitWorld(): void {
       <div v-if="stale" class="stale" role="status">
         <span aria-hidden="true"></span>
         实时连接已断开，舞台保留最后一帧投影并自动重连。
+      </div>
+
+      <div v-if="state.lastError" class="projection-error" role="alert">
+        <span>{{ state.lastError }}；当前内容可能不是最新状态。</span>
+        <button @click="worldStore.refresh()">重试</button>
       </div>
 
       <InspectorDock v-if="hasDock" @close="worldStore.closePanels()" />
@@ -183,6 +189,34 @@ function fitWorld(): void {
   font-size: 11px;
   white-space: nowrap;
   backdrop-filter: blur(12px);
+}
+
+.projection-error {
+  position: absolute;
+  z-index: 26;
+  left: 50%;
+  top: 118px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border: 1px solid rgba(240, 104, 104, 0.45);
+  border-radius: 10px;
+  background: rgba(43, 14, 18, 0.96);
+  color: #ffb4b4;
+  font-size: 12px;
+}
+
+.projection-error button {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .stale span {

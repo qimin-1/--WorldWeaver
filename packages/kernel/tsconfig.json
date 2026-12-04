@@ -23,6 +23,12 @@
     },
     {
       "path": "../regions"
+    },
+    {
+      "path": "../tasks"
+    },
+    {
+      "path": "../artifacts"
     }
   ]
 }

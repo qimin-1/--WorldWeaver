@@ -77,7 +77,9 @@ su_postgres "-d ${DRILL_DB} -c 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO w
 echo "--- 3. compare facts ---"
 TABLES=(events outbox consumer_offsets tasks task_attempts approvals regions region_versions
         region_blueprints region_packages sandbox_runs news_items project_proposals feedback
-        optimization_proposals devices device_authorisations secrets_metadata secret_grants)
+        optimization_proposals devices device_authorisations secrets_metadata secret_grants
+        discovery_queries discovery_candidates discovery_search_runs replica_specs replica_reports
+        data_deletion_requests data_transfers)
 
 fail=0
 for table in "${TABLES[@]}"; do

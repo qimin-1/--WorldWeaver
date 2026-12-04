@@ -17,13 +17,13 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt } from 'drizzle-orm';
 
 import { newId, ProtocolError, type Sensitivity } from '@world-harness/protocol';
-import { type Db, type Tx } from '@world-harness/events';
+import { EventStore, type Db, type Tx } from '@world-harness/events';
 import { tables } from '@world-harness/events';
 
 /** A blob store. Implementations must be idempotent for the same key. */
@@ -34,6 +34,8 @@ export interface BlobStore {
   get(key: string): Promise<Uint8Array>;
   /** Whether the object exists. */
   has(key: string): Promise<boolean>;
+  /** Delete bytes for a key. Missing keys are already deleted. */
+  delete(key: string): Promise<void>;
   /** Human-readable provider name for the metadata row. */
   readonly provider: string;
 }
@@ -58,6 +60,14 @@ export class FilesystemBlobStore implements BlobStore {
     if (await this.has(key)) return;
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, bytes);
+  }
+
+  async delete(key: string): Promise<void> {
+    try {
+      await unlink(this.pathFor(key));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 
   async get(key: string): Promise<Uint8Array> {
@@ -176,7 +186,7 @@ export async function readArtifact(
     .limit(1);
 
   const row = rows[0];
-  if (row === undefined) {
+  if (row === undefined || row.deletedAt !== null) {
     throw new ProtocolError('ARTIFACT_MISSING', 'artifact does not exist', {
       details: { artifact_id: artifactId },
     });
@@ -313,7 +323,7 @@ export async function listArtifacts(
   tenantId: string,
   options: { readonly taskId?: string; readonly limit?: number } = {},
 ): Promise<readonly ArtifactView[]> {
-  const conditions = [eq(tables.artifacts.tenantId, tenantId)];
+  const conditions = [eq(tables.artifacts.tenantId, tenantId), isNull(tables.artifacts.deletedAt)];
   if (options.taskId !== undefined)
     conditions.push(eq(tables.artifacts.sourceTaskId, options.taskId));
 
@@ -337,4 +347,93 @@ export async function getArtifact(
     .where(and(eq(tables.artifacts.tenantId, tenantId), eq(tables.artifacts.id, artifactId)))
     .limit(1);
   return rows[0] === undefined ? null : toView(rows[0]);
+}
+
+export interface RetentionSweepResult {
+  readonly expired: number;
+  readonly bytes_deleted: number;
+  readonly shared_bytes_retained: number;
+  readonly legal_holds: number;
+}
+
+/**
+ * Apply explicit artifact expiry (§15.4, §51.5).
+ *
+ * Content hashes may be shared by several metadata rows. Bytes are removed
+ * only when no live row references them; deleting one tenant's expired row
+ * must never break another tenant's download.
+ */
+export async function sweepExpiredArtifacts(
+  tx: Tx,
+  store: BlobStore,
+  tenantId: string,
+  nowMs: number = Date.now(),
+): Promise<RetentionSweepResult> {
+  const now = new Date(nowMs);
+  const expired = await tx
+    .select()
+    .from(tables.artifacts)
+    .where(
+      and(
+        eq(tables.artifacts.tenantId, tenantId),
+        isNull(tables.artifacts.deletedAt),
+        lt(tables.artifacts.expiresAt, now),
+      ),
+    )
+    .for('update');
+  const result = {
+    expired: expired.length,
+    bytes_deleted: 0,
+    shared_bytes_retained: 0,
+    legal_holds: 0,
+  };
+  const storeEvents = new EventStore(tx);
+
+  for (const artifact of expired) {
+    if (artifact.legalHold) {
+      result.legal_holds += 1;
+      continue;
+    }
+    const liveReferences = await tx
+      .select({ id: tables.artifacts.id })
+      .from(tables.artifacts)
+      .where(
+        and(
+          eq(tables.artifacts.storageKey, artifact.storageKey),
+          isNull(tables.artifacts.deletedAt),
+        ),
+      );
+    const shared = liveReferences.some((reference) => reference.id !== artifact.id);
+    if (!shared) {
+      await store.delete(artifact.storageKey);
+      result.bytes_deleted += 1;
+    } else {
+      result.shared_bytes_retained += 1;
+    }
+    revokeDownloadGrantsForArtifact(tenantId, artifact.id);
+    await tx
+      .update(tables.artifacts)
+      .set({ deletedAt: now })
+      .where(eq(tables.artifacts.id, artifact.id));
+    const occurredAt = now.toISOString();
+    await storeEvents.append(
+      {
+        tenant_id: tenantId,
+        event_type: 'artifact.deleted',
+        occurred_at: occurredAt,
+        received_at: occurredAt,
+        source: { kind: 'system', id: 'retention-worker' },
+        subject: { kind: 'artifact', id: artifact.id },
+        sensitivity: artifact.sensitivity as Sensitivity,
+        data: {
+          content_hash: artifact.contentHash,
+          bytes_deleted: !shared,
+          shared_bytes_retained: shared,
+          retention_policy: artifact.retentionPolicy,
+        },
+      },
+      newId(nowMs),
+    );
+  }
+  return result;
 }

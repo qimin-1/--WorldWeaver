@@ -841,7 +841,7 @@ export const taskInbox = pgTable(
     index('task_inbox_agent_idx').on(t.tenantId, t.agentInstanceId, t.claimedAt),
     check(
       'task_inbox_kind_ck',
-      sql`${t.kind} in ('query','suggestion','change_request','control','new_task')`,
+      sql`${t.kind} in ('query','suggestion','change_request','control','new_task','assistant')`,
     ),
   ],
 );
@@ -1305,6 +1305,8 @@ export const artifacts = pgTable(
     retentionPolicy: text('retention_policy').notNull().default('default'),
     sensitivity: text('sensitivity').notNull().default('internal'),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
+    legalHold: boolean('legal_hold').notNull().default(false),
+    deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'date' }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1685,11 +1687,205 @@ export const newsDigests = pgTable(
   (t) => [uniqueIndex('news_digests_day_uq').on(t.tenantId, t.digestDate, t.timezone)],
 );
 
+export const discoveryQueries = pgTable(
+  'discovery_queries',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    name: text('name').notNull(),
+    goal: text('goal').notNull(),
+    topics: jsonb('topics')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    techStack: jsonb('tech_stack')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    deployment: text('deployment').notNull().default('server'),
+    resourceLimit: text('resource_limit').notNull().default('lightweight'),
+    licensePreference: jsonb('license_preference')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    exclusions: jsonb('exclusions')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    sources: jsonb('sources')
+      .notNull()
+      .default(sql`'["github"]'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('discovery_queries_tenant_idx').on(t.tenantId, t.createdAt)],
+);
+
+export const discoverySearchRuns = pgTable(
+  'discovery_search_runs',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    queryId: text('query_id').notNull(),
+    sources: jsonb('sources')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    hitCount: integer('hit_count').notNull().default(0),
+    failures: jsonb('failures')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [index('discovery_search_runs_query_idx').on(t.tenantId, t.queryId, t.createdAt)],
+);
+
+export const discoveryCandidates = pgTable(
+  'discovery_candidates',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    queryId: text('query_id').notNull(),
+    name: text('name').notNull(),
+    repoUrl: text('repo_url').notNull(),
+    canonicalRepoUrl: text('canonical_repo_url').notNull(),
+    sourceEvidence: jsonb('source_evidence')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('discovery_candidates_query_repo_uq').on(t.tenantId, t.queryId, t.canonicalRepoUrl),
+  ],
+);
+
+export const dataDeletionRequests = pgTable(
+  'data_deletion_requests',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    targetUserId: text('target_user_id').notNull(),
+    requestedBy: text('requested_by').notNull(),
+    decidedBy: text('decided_by'),
+    scopeHash: text('scope_hash').notNull(),
+    status: text('status').notNull().default('awaiting_confirmation'),
+    preview: jsonb('preview').notNull(),
+    result: jsonb('result'),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('data_deletion_requests_tenant_idx').on(t.tenantId, t.targetUserId, t.createdAt),
+    check(
+      'data_deletion_requests_status_ck',
+      sql`${t.status} in ('awaiting_confirmation','completed','rejected','expired')`,
+    ),
+  ],
+);
+
+export const dataTransfers = pgTable(
+  'data_transfers',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    artifactId: text('artifact_id').notNull(),
+    fromRegionId: text('from_region_id').notNull(),
+    toRegionId: text('to_region_id').notNull(),
+    purpose: text('purpose').notNull(),
+    sensitivity: text('sensitivity').notNull(),
+    dataHash: text('data_hash').notNull(),
+    retention: text('retention').notNull(),
+    status: text('status').notNull().default('awaiting_user'),
+    requestedBy: text('requested_by').notNull(),
+    approvedBy: text('approved_by'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('data_transfers_tenant_idx').on(t.tenantId, t.artifactId, t.createdAt),
+    check(
+      'data_transfers_status_ck',
+      sql`${t.status} in ('awaiting_user','approved','completed','rejected')`,
+    ),
+  ],
+);
+
+export const replicaSpecs = pgTable(
+  'replica_specs',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    proposalId: text('proposal_id'),
+    name: text('name').notNull(),
+    goal: text('goal').notNull(),
+    capability: text('capability').notNull(),
+    inputs: jsonb('inputs')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    outputs: jsonb('outputs')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    nonGoals: jsonb('non_goals')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    compatibility: jsonb('compatibility')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    resourceLimits: jsonb('resource_limits')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    dataBoundary: text('data_boundary').notNull(),
+    licenseReview: jsonb('license_review')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    acceptance: jsonb('acceptance')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    necessityEvidence: jsonb('necessity_evidence')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    specHash: text('spec_hash').notNull(),
+    status: text('status').notNull().default('draft'),
+    createdBy: text('created_by').notNull(),
+    approvedBy: text('approved_by'),
+    canaryPercent: integer('canary_percent').notNull().default(0),
+    rollback: jsonb('rollback')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('replica_specs_tenant_idx').on(t.tenantId, t.createdAt),
+    check(
+      'replica_specs_status_ck',
+      sql`${t.status} in ('draft','reviewed','sandboxed','compared','verified','approved','canary','rolled_back')`,
+    ),
+    check('replica_specs_canary_ck', sql`${t.canaryPercent} between 0 and 100`),
+  ],
+);
+
+export const replicaReports = pgTable(
+  'replica_reports',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    specId: text('spec_id').notNull(),
+    kind: text('kind').notNull(),
+    report: jsonb('report')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    reportHash: text('report_hash').notNull(),
+    actorId: text('actor_id').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('replica_reports_spec_idx').on(t.tenantId, t.specId, t.createdAt)],
+);
+
 export const projectProposals = pgTable(
   'project_proposals',
   {
     id: text('id').primaryKey(),
     tenantId: text('tenant_id').notNull(),
+    queryId: text('query_id'),
+    requirementVersion: text('requirement_version').notNull().default('legacy-v1'),
+    weightVersion: text('weight_version').notNull().default('discovery-v1'),
     name: text('name').notNull(),
     /** The real repository address. A proposal without one is not a proposal (§22.3). */
     repoUrl: text('repo_url').notNull(),
@@ -1714,6 +1910,14 @@ export const projectProposals = pgTable(
     alternatives: jsonb('alternatives')
       .notNull()
       .default(sql`'[]'::jsonb`),
+    unknowns: jsonb('unknowns')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    matchDetails: jsonb('match_details')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    recommendation: text('recommendation').notNull().default('needs_adapter'),
+    replicaRecommendation: text('replica_recommendation'),
     status: text('status').notNull().default('proposed'),
     /** Set when the user approves and the idea moves to the region-creator (§22.3). */
     convertedTaskId: text('converted_task_id'),
@@ -1723,6 +1927,10 @@ export const projectProposals = pgTable(
   (t) => [
     index('project_proposals_status_idx').on(t.tenantId, t.status),
     check('project_proposals_score_ck', sql`${t.score} between 0 and 100`),
+    check(
+      'project_proposals_recommendation_ck',
+      sql`${t.recommendation} in ('direct','needs_adapter','partial','replica')`,
+    ),
     check(
       'project_proposals_status_ck',
       sql`${t.status} in ('proposed','approved','rejected','converted')`,

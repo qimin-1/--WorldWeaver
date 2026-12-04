@@ -29,6 +29,32 @@ export {
   type ProposalView,
 } from './proposal.js';
 export {
+  saveDiscoveryQuery,
+  listDiscoveryQueries,
+  getDiscoveryQuery,
+  type DiscoveryQueryInput,
+  type DiscoveryQueryView,
+} from './query.js';
+export {
+  PublicRepositoryReader,
+  type RepositoryReader,
+  type RepositorySnapshot,
+} from './repository-reader.js';
+export {
+  evaluateRepository,
+  listDiscoveryCandidates,
+  searchDiscoveryQuery,
+  searchAndEvaluateDiscoveryQuery,
+  type DiscoveryCandidateView,
+} from './evaluate.js';
+export {
+  PublicProjectSearcher,
+  repositoryUrl,
+  type ProjectSearcher,
+  type ProjectSearchHit,
+  type DiscoverySource,
+} from './project-search.js';
+export {
   assertRepositoryEvidence,
   candidatesFromNews,
   type DiscoveryCandidate,

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+DEPLOY_STATUS.md
+CHANGELOG_DEV.md
+scripts/.private-hosts
+.data/
+tmp/
+*.log
+.pgdata/
+coverage/
+.idea/
+.vscode/

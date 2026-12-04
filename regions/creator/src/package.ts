@@ -74,6 +74,13 @@ export function buildManifest(
   blueprint: BlueprintView,
   adapters: readonly { readonly name: string; readonly source: string }[],
 ): RegionPackageManifest {
+  const placeholder = adapters.find((adapter) => adapter.source.startsWith('模板占位'));
+  if (placeholder !== undefined) {
+    throw new ProtocolError(
+      'VALIDATION_FAILED',
+      `adapter "${placeholder.name}" is a template placeholder; bind a real Region Bundle adapter before packaging`,
+    );
+  }
   const available = new Map(adapters.map((adapter) => [adapter.name, adapter]));
 
   const bindings: CapabilityBinding[] = blueprint.capabilities.map((capability) => {

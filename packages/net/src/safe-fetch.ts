@@ -7,6 +7,9 @@
  */
 
 import { lookup as dnsLookup } from 'node:dns/promises';
+import type { LookupFunction } from 'node:net';
+
+import { Agent, fetch as undiciFetch } from 'undici';
 
 import { ProtocolError } from '@world-harness/protocol';
 
@@ -22,7 +25,7 @@ export type LookupAll = (hostname: string) => Promise<readonly ResolvedAddress[]
 export interface SafeFetchOptions {
   /** Injected in tests; defaults to `dns.promises.lookup(host, { all: true })`. */
   readonly lookup?: LookupAll;
-  /** Injected in tests; defaults to global `fetch`. */
+  /** Injected in tests; defaults to the same Undici implementation as the pinned dispatcher. */
   readonly fetchImpl?: typeof fetch;
   readonly maxRedirects?: number;
 }
@@ -31,6 +34,57 @@ async function defaultLookup(hostname: string): Promise<readonly ResolvedAddress
   const records = await dnsLookup(hostname, { all: true });
   return records.map((record) => ({ address: record.address, family: record.family }));
 }
+
+/**
+ * The network connector may only use addresses already checked by
+ * `assertResolvesPublic`. It never calls the system resolver: a second DNS
+ * answer is precisely the rebinding window this module must close (§11.4).
+ * Entries are bounded; replacing one public answer set with another public
+ * answer set cannot widen access to private space.
+ */
+const PINNED_HOST_LIMIT = 1024;
+const pinnedHosts = new Map<string, readonly ResolvedAddress[]>();
+
+function pinAddresses(hostname: string, records: readonly ResolvedAddress[]): void {
+  const key = hostname.toLowerCase().replace(/\.$/, '');
+  pinnedHosts.delete(key);
+  pinnedHosts.set(key, records);
+  if (pinnedHosts.size > PINNED_HOST_LIMIT) {
+    const oldest = pinnedHosts.keys().next().value;
+    if (oldest !== undefined) pinnedHosts.delete(oldest);
+  }
+}
+
+const pinnedLookup: LookupFunction = (hostname, options, callback) => {
+  const records = pinnedHosts.get(hostname.toLowerCase().replace(/\.$/, ''));
+  if (records === undefined || records.length === 0) {
+    const error = new Error('refused an unpinned DNS lookup') as NodeJS.ErrnoException;
+    error.code = 'EAI_AGAIN';
+    callback(
+      error,
+      options.all === true ? [] : '',
+      typeof options.family === 'number' ? options.family : 0,
+    );
+    return;
+  }
+  if (options.all === true) {
+    callback(
+      null,
+      records.map((record) => ({ ...record })),
+    );
+    return;
+  }
+  const first = records[0]!;
+  callback(null, first.address, first.family);
+};
+
+const pinnedDispatcher = new Agent({ connect: { lookup: pinnedLookup } });
+
+/** Internal seam for a real-socket DNS-pinning regression test; not exported by package index. */
+export const __ssrfTest = {
+  pin: pinAddresses,
+  dispatcher: pinnedDispatcher,
+};
 
 async function assertResolvesPublic(
   url: URL,
@@ -81,16 +135,21 @@ export async function safeFetch(
   init: RequestInit = {},
   options: SafeFetchOptions = {},
 ): Promise<Response> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? (undiciFetch as unknown as typeof fetch);
   const lookup = options.lookup ?? defaultLookup;
   const maxRedirects = options.maxRedirects ?? 5;
 
   const raw =
     typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   let current = assertSafeHttpUrl(raw);
-  await assertResolvesPublic(current, lookup);
+  const initialRecords = await assertResolvesPublic(current, lookup);
+  pinAddresses(current.hostname, initialRecords);
 
-  let requestInit: RequestInit = { ...init, redirect: 'manual' };
+  let requestInit: RequestInit = {
+    ...init,
+    redirect: 'manual',
+    dispatcher: pinnedDispatcher,
+  } as unknown as RequestInit;
 
   for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
     const response = await fetchImpl(current, requestInit);
@@ -120,7 +179,8 @@ export async function safeFetch(
       });
     }
     current = assertSafeHttpUrl(next.toString());
-    await assertResolvesPublic(current, lookup);
+    const redirectRecords = await assertResolvesPublic(current, lookup);
+    pinAddresses(current.hostname, redirectRecords);
 
     // 303 always becomes GET; 301/302 do so for POST by convention. 307/308 keep the method and
     // body, which is why the target is revalidated before we send them anywhere.

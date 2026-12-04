@@ -128,7 +128,30 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
   it('reports health without authentication', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/health' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ status: 'ok' });
+    const first = response.json<{ status: string; started_at: string }>();
+    expect(first).toMatchObject({ status: 'ok' });
+    expect(Number.isNaN(Date.parse(first.started_at))).toBe(false);
+    const second = await app.inject({ method: 'GET', url: '/api/v1/health' });
+    expect(second.json<{ started_at: string }>().started_at).toBe(first.started_at);
+    expect(response.headers['content-security-policy']).toContain("default-src 'self'");
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['x-frame-options']).toBe('DENY');
+  });
+
+  it('refuses browser cross-site writes as CSRF protection', async () => {
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site' },
+      { origin: 'https://attacker.example.invalid' },
+    ]) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers,
+        payload: { username: 'owner', password: OWNER_PASSWORD, tenant: 'test-tenant' },
+      });
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toMatchObject({ error: { code: 'PERMISSION_DENIED' } });
+    }
   });
 
   it('refuses the projection without a session', async () => {
@@ -305,8 +328,8 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
       tenantId,
       taskId: newId(),
       taskAttemptId: newId(),
-      capabilityName: 'server.service.restart.v1',
-      risk: 'R3',
+      capabilityName: 'server.metrics.read.v1',
+      risk: 'R2',
       proposalHash: 'sha256:listed',
       preview: { unit: 'nginx' },
       policyVersion: 1,
@@ -329,8 +352,52 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
     expect(listed['proposal_hash']).toBe('sha256:listed');
   });
 
-  it('refuses a decision whose proposal hash does not match (§4.6)', async () => {
+  it('hides and refuses R3 approvals for an ordinary operator', async () => {
     const cookie = await login('operator', OPERATOR_PASSWORD);
+    const approvalId = newId();
+    await db.insert(tables.approvals).values({
+      id: approvalId,
+      tenantId,
+      taskId: newId(),
+      taskAttemptId: newId(),
+      capabilityName: 'server.service.restart.v1',
+      risk: 'R3',
+      proposalHash: 'sha256:owner-only',
+      preview: { unit: 'nginx' },
+      policyVersion: 1,
+      status: 'awaiting_user',
+      requestedBy: ownerId,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/approvals',
+      headers: { cookie },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.body).not.toContain(approvalId);
+
+    for (const attempt of [
+      { method: 'GET' as const, url: `/api/v1/approvals/${approvalId}` },
+      {
+        method: 'POST' as const,
+        url: `/api/v1/approvals/${approvalId}/decide`,
+        payload: { decision: 'approve', proposal_hash: 'sha256:owner-only' },
+      },
+      {
+        method: 'POST' as const,
+        url: `/api/v1/approvals/${approvalId}/revoke`,
+        payload: { reason: 'operator must not revoke R3' },
+      },
+    ]) {
+      const response = await app.inject({ ...attempt, headers: { cookie } });
+      expect(response.statusCode).toBe(403);
+    }
+  });
+
+  it('refuses a decision whose proposal hash does not match (§4.6)', async () => {
+    const cookie = await login('owner', OWNER_PASSWORD);
     const approvalId = newId();
 
     await db.insert(tables.approvals).values({
@@ -344,7 +411,7 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
       preview: { amount: 50 },
       policyVersion: 1,
       status: 'awaiting_user',
-      requestedBy: ownerId,
+      requestedBy: operatorId,
       expiresAt: new Date(Date.now() + 600_000),
     });
 
@@ -359,8 +426,8 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
     expect(response.json()).toMatchObject({ error: { code: 'APPROVAL_STALE' } });
   });
 
-  it('accepts a matching decision from a different operator and records the event', async () => {
-    const cookie = await login('operator', OPERATOR_PASSWORD);
+  it('accepts a matching R3 decision from a different owner and records the event', async () => {
+    const cookie = await login('owner', OWNER_PASSWORD);
     const approvalId = newId();
     const taskId = newId();
 
@@ -385,7 +452,7 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
       preview: { unit: 'nginx' },
       policyVersion: 1,
       status: 'awaiting_user',
-      requestedBy: ownerId,
+      requestedBy: operatorId,
       expiresAt: new Date(Date.now() + 600_000),
     });
 
@@ -403,11 +470,18 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
       .from(tables.approvals)
       .where(eq(tables.approvals.id, approvalId));
     expect(rows[0]!.status).toBe('approved');
-    expect(rows[0]!.decidedBy).toBe(operatorId);
+    expect(rows[0]!.decidedBy).toBe(ownerId);
   });
 
   it('logs out by revoking the session server-side', async () => {
     const cookie = await login('owner', OWNER_PASSWORD);
+    const current = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie },
+    });
+    expect(current.json()).toMatchObject({ user: { id: ownerId } });
+    expect(current.json().user.userId).toBeUndefined();
     await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { cookie } });
 
     // The same cookie no longer works, even though it has not expired. `/auth/me` is the one
@@ -483,7 +557,7 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
   // -------------------------------------------------------------------------
 
   it('runs prepare → approve → execute over the API and records the verification', async () => {
-    const cookie = await login('operator', OPERATOR_PASSWORD);
+    const cookie = await login('owner', OWNER_PASSWORD);
     const preview = { phone_masked: '138****0000', amount: 50, currency: 'CNY' };
     const parameters = { amount_minor: 5000, currency: 'CNY', target: '138****0000' };
 
@@ -555,7 +629,7 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
   });
 
   it('refuses execution when the parameters differ from the approved proposal', async () => {
-    const cookie = await login('operator', OPERATOR_PASSWORD);
+    const cookie = await login('owner', OWNER_PASSWORD);
     const preview = { phone_masked: '138****0000', amount: 50, currency: 'CNY' };
     const parameters = { amount_minor: 5000, currency: 'CNY', target: '138****0000' };
 
@@ -649,87 +723,78 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
     expect(again.json()).toMatchObject({ delivered: false, reason: 'already_delivered' });
   });
 
-  it('surfaces discovery candidates from news but refuses news as proposal evidence', async () => {
+  it('rejects caller-supplied discovery scores at the public API boundary', async () => {
     const cookie = await login('operator', OPERATOR_PASSWORD);
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/news/sources',
-      headers: { cookie },
-      payload: {
-        name: 'Demo Wire (synthetic)',
-        url: 'https://example.invalid/demo-wire/feed.json',
-      },
-    });
-    await app.inject({ method: 'POST', url: '/api/v1/news/cycle', headers: { cookie } });
-
-    const candidates = await app.inject({
-      method: 'GET',
-      url: '/api/v1/discovery/candidates',
-      headers: { cookie },
-    });
-    expect(candidates.statusCode).toBe(200);
-    expect(candidates.json<{ candidates: unknown[] }>().candidates.length).toBeGreaterThan(0);
-
-    const dimensions = {
-      goal_fit: { score: 5, evidence: 'https://github.com/acme/tool' },
-      maintenance: { score: 4, evidence: 'https://news.example.invalid/acme-announcement' },
-      license: { score: 5, evidence: 'license:MIT' },
-      interface: { score: 4, evidence: 'https://github.com/acme/tool#cli' },
-      resource_fit: { score: 4, evidence: 'tag:v1' },
-      data_risk: { score: 1, evidence: 'https://github.com/acme/tool#security' },
-      overlap: { score: 0, evidence: 'issue:1' },
-    };
-
-    const refused = await app.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/discovery/proposals',
       headers: { cookie },
       payload: {
         name: 'acme/tool',
         repoUrl: 'https://github.com/acme/tool',
-        summary: 'A tool that does a thing with public repositories.',
-        dimensions,
+        summary: 'A forged proposal with caller-selected evidence and score.',
+        dimensions: { goal_fit: { score: 5, evidence: 'https://github.com/acme/tool' } },
       },
     });
-    expect(refused.statusCode).toBe(400);
-    expect(refused.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+    expect(response.statusCode).toBe(404);
+    const proposals = await app.inject({
+      method: 'GET',
+      url: '/api/v1/discovery/proposals',
+      headers: { cookie },
+    });
+    expect(proposals.json<{ proposals: unknown[] }>().proposals).toEqual([]);
   });
 
-  it('runs a discovery proposal from creation to an approval handoff', async () => {
-    const cookie = await login('operator', OPERATOR_PASSWORD);
+  it('runs the replica sample through review, comparison, independent approval and rollback APIs', async () => {
+    const operatorCookie = await login('operator', OPERATOR_PASSWORD);
+    const ownerCookie = await login('owner', OWNER_PASSWORD);
     const created = await app.inject({
       method: 'POST',
-      url: '/api/v1/discovery/proposals',
-      headers: { cookie },
-      payload: {
-        name: 'acme/tool',
-        repoUrl: 'https://github.com/acme/tool',
-        summary: 'A tool that does a thing with public repositories.',
-        capabilities: ['public.repo.read.v1'],
-        dimensions: {
-          goal_fit: { score: 5, evidence: 'https://github.com/acme/tool' },
-          maintenance: { score: 4, evidence: 'commit:9f2c1a7' },
-          license: { score: 5, evidence: 'license:MIT' },
-          interface: { score: 4, evidence: 'https://github.com/acme/tool#cli' },
-          resource_fit: { score: 4, evidence: 'tag:v1' },
-          data_risk: { score: 1, evidence: 'https://github.com/acme/tool#security' },
-          overlap: { score: 0, evidence: 'issue:1' },
-        },
-      },
+      url: '/api/v1/replica/specs/sample',
+      headers: { cookie: operatorCookie },
+      payload: {},
     });
     expect(created.statusCode).toBe(201);
-    const proposalId = created.json<{ proposal: { proposal_id: string } }>().proposal.proposal_id;
-
+    const specId = created.json<{ spec: { spec_id: string } }>().spec.spec_id;
+    for (const stage of ['review', 'sandbox', 'compare', 'verify']) {
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/replica/specs/${specId}/${stage}`,
+        headers: { cookie: operatorCookie },
+      });
+      expect(response.statusCode).toBe(200);
+    }
     const approved = await app.inject({
       method: 'POST',
-      url: `/api/v1/discovery/proposals/${proposalId}/approve`,
-      headers: { cookie },
+      url: `/api/v1/replica/specs/${specId}/approve`,
+      headers: { cookie: ownerCookie },
     });
     expect(approved.statusCode).toBe(200);
-    expect(approved.json()).toMatchObject({
-      ok: true,
-      handoff: { kind: 'region_creation_request', repo_url: 'https://github.com/acme/tool' },
+    const canary = await app.inject({
+      method: 'POST',
+      url: `/api/v1/replica/specs/${specId}/canary`,
+      headers: { cookie: ownerCookie },
+      payload: { percent: 10 },
     });
+    expect(canary.json<{ spec: { status: string } }>().spec.status).toBe('canary');
+    const rolledBack = await app.inject({
+      method: 'POST',
+      url: `/api/v1/replica/specs/${specId}/rollback`,
+      headers: { cookie: ownerCookie },
+      payload: { reason: 'synthetic integration rollback' },
+    });
+    expect(
+      rolledBack.json<{ spec: { status: string; canary_percent: number } }>().spec,
+    ).toMatchObject({
+      status: 'rolled_back',
+      canary_percent: 0,
+    });
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/replica/specs',
+      headers: { cookie: ownerCookie },
+    });
+    expect(listed.json<{ specs: unknown[] }>().specs).toHaveLength(1);
   });
 
   it('records user feedback and refuses an empty note', async () => {
@@ -1168,6 +1233,53 @@ describe.skipIf(!hasTestDatabase)('HTTP API (§29)', () => {
   // -------------------------------------------------------------------------
   // Continuity over HTTP (§35.13)
   // -------------------------------------------------------------------------
+
+  it('paginates tasks with a stable keyset cursor (§29.1)', async () => {
+    const cookie = await login('owner', OWNER_PASSWORD);
+    const nowMs = Date.now();
+    const taskIds = [newId(nowMs), newId(nowMs + 1), newId(nowMs + 2)];
+    for (let index = 0; index < 3; index += 1) {
+      await db.insert(tables.tasks).values({
+        id: taskIds[index]!,
+        tenantId,
+        title: `page-${index}`,
+        goal: 'pagination',
+        createdBy: ownerId,
+        spec: {},
+        status: 'queued',
+        createdAt: new Date(nowMs + index * 1000),
+      });
+    }
+    const first = await app.inject({
+      method: 'GET',
+      url: '/api/v1/tasks?limit=1',
+      headers: { cookie },
+    });
+    expect(first.statusCode).toBe(200);
+    const firstPage = first.json<{ tasks: { id: string }[]; next_cursor: string | null }>();
+    expect(firstPage.tasks).toHaveLength(1);
+    expect(firstPage.next_cursor).not.toBeNull();
+
+    await db.insert(tables.tasks).values({
+      id: newId(nowMs + 5000),
+      tenantId,
+      title: 'inserted after page one',
+      goal: 'stable cursor',
+      createdBy: ownerId,
+      spec: {},
+      status: 'queued',
+      createdAt: new Date(nowMs + 5000),
+    });
+    const second = await app.inject({
+      method: 'GET',
+      url: `/api/v1/tasks?limit=1&cursor=${encodeURIComponent(firstPage.next_cursor!)}`,
+      headers: { cookie },
+    });
+    const secondPage = second.json<{ tasks: { id: string }[] }>();
+    expect(secondPage.tasks).toHaveLength(1);
+    expect(secondPage.tasks[0]!.id).not.toBe(firstPage.tasks[0]!.id);
+    expect(secondPage.tasks[0]!.id).toBe(taskIds[1]);
+  });
 
   // -------------------------------------------------------------------------
   // Task cancellation (§30.4, TK-03/TK-04)

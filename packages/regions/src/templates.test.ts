@@ -7,7 +7,13 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { findRegionTemplate, validateRegionTemplates, REGION_TEMPLATES } from './templates.js';
+import {
+  CURRENT_REGION_TEMPLATES,
+  RETAINED_REGION_TEMPLATES,
+  findRegionTemplate,
+  validateRegionTemplates,
+  REGION_TEMPLATES,
+} from './templates.js';
 
 describe('built-in region templates (§49)', () => {
   it('contains all 21 templates from the specification', () => {
@@ -58,6 +64,18 @@ describe('built-in region templates (§49)', () => {
     expect(management?.forbidden.join(' ')).toContain('业务执行工具');
     const server = findRegionTemplate('server-management');
     expect(server?.forbidden.join(' ')).toContain('无审批重启');
+  });
+
+  it('keeps historical out-of-scope templates retained without presenting them as current', () => {
+    expect(CURRENT_REGION_TEMPLATES).toHaveLength(17);
+    expect(RETAINED_REGION_TEMPLATES.map((template) => template.template_id)).toEqual([
+      'news',
+      'quant-research',
+      'commerce',
+      'media-editing',
+    ]);
+    expect(findRegionTemplate('coding-workspace')?.objective).toContain('Pi 样板');
+    expect(findRegionTemplate('phone')?.objective).toContain('通用节点协议');
   });
 
   it('rejects a duplicate id', () => {
