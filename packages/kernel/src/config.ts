@@ -122,6 +122,21 @@ const rawSchema = z.object({
    */
   WH_WORKER_INLINE: booleanishDefaultTrue,
   WH_WORKER_INTERVAL_MS: z.coerce.number().int().min(1000).max(600_000).default(15_000),
+
+  /**
+   * The agent runtime — the loop that answers inbox messages and runs dispatched tasks with a
+   * real model. Off by default: it makes model calls and spends money, so a deployment turns it
+   * on deliberately.
+   */
+  WH_AGENTS_ENABLED: booleanish,
+  WH_AGENTS_POLL_MS: z.coerce.number().int().min(250).max(60_000).default(2_000),
+  /** Model calls one turn may make. A turn that needs more is a task that should be split (§8.3). */
+  WH_AGENTS_MAX_STEPS: z.coerce.number().int().min(1).max(100).default(12),
+  WH_AGENTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(32_000).default(2_048),
+  WH_AGENTS_STEP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
+  WH_AGENTS_MAX_CONCURRENT_TURNS: z.coerce.number().int().min(1).max(16).default(2),
+  /** Whether a second, independent model call judges the answer against the tool output. */
+  WH_AGENTS_JUDGE_ENABLED: booleanishDefaultTrue,
 });
 
 export interface DatabaseConfig {
@@ -186,6 +201,15 @@ export interface AppConfig {
   };
   readonly logging: { readonly level: string; readonly includeSensitivePayloads: boolean };
   readonly worker: { readonly inline: boolean; readonly intervalMs: number };
+  readonly agents: {
+    readonly enabled: boolean;
+    readonly pollMs: number;
+    readonly maxSteps: number;
+    readonly maxOutputTokens: number;
+    readonly stepTimeoutMs: number;
+    readonly maxConcurrentTurns: number;
+    readonly judgeEnabled: boolean;
+  };
 }
 
 /** Thrown at startup when the environment is unsafe or incomplete (§32.2). */
@@ -275,6 +299,9 @@ export function loadConfig(source: Record<string, string | undefined> = process.
   if (raw.WH_DEFAULT_SESSION_TTL_SECONDS > raw.WH_SESSION_MAX_TTL_SECONDS) {
     problems.push('WH_DEFAULT_SESSION_TTL_SECONDS must not exceed WH_SESSION_MAX_TTL_SECONDS');
   }
+  // Whether the agent runtime has a model to talk to is not asked here: a provider reaches it
+  // through the database — these WH_MODEL_* settings or the console's connection panel — so the
+  // environment cannot answer for it. The server reports it when the runtime starts.
 
   // --- vault --------------------------------------------------------------
   let vaultKey: Buffer | null = null;
@@ -362,6 +389,15 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       inline: raw.WH_WORKER_INLINE,
       intervalMs: raw.WH_WORKER_INTERVAL_MS,
     },
+    agents: {
+      enabled: raw.WH_AGENTS_ENABLED,
+      pollMs: raw.WH_AGENTS_POLL_MS,
+      maxSteps: raw.WH_AGENTS_MAX_STEPS,
+      maxOutputTokens: raw.WH_AGENTS_MAX_OUTPUT_TOKENS,
+      stepTimeoutMs: raw.WH_AGENTS_STEP_TIMEOUT_MS,
+      maxConcurrentTurns: raw.WH_AGENTS_MAX_CONCURRENT_TURNS,
+      judgeEnabled: raw.WH_AGENTS_JUDGE_ENABLED,
+    },
   });
 }
 
@@ -400,5 +436,6 @@ export function describeConfig(config: AppConfig): Record<string, unknown> {
     vault: { dir: config.vault.dir, key: config.vault.key === null ? null : '<redacted>' },
     logging: config.logging,
     worker: config.worker,
+    agents: config.agents,
   };
 }

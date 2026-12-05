@@ -182,6 +182,57 @@ node apps/worker/dist/pi-main.js
 Run it in a separate process environment that contains no centre session keys, vault material or
 unrelated model credentials. The loop exits on `SIGINT`/`SIGTERM` after closing its pool.
 
+## Agent runtime
+
+`apps/server/src/agent-runtime/` is what makes the agents act. It is off until
+`WH_AGENTS_ENABLED=true`; with it off, a chat message gets the single-shot reply the message route
+has always given. It needs one connected model provider — either the `WH_MODEL_*` settings or the
+console's connection panel, which keeps the key in the vault. None connected is reported in the
+startup log, not refused: the rest of the product keeps serving, and agents answer with a failure
+notice until one is.
+
+Two kinds of turn, both run inside the server process:
+
+- **Conversation.** A free agent answers a message from its inbox. It holds no task and no region,
+  so it sees only `create_task` and `list_tasks`; a request that needs real data or a change
+  becomes a queued task.
+- **Task.** A dispatched task (one whose spec does not declare `data_scope.code_task`, which the
+  Pi worker owns) is run to completion. The agent starts outside every region with only
+  `enter_region`; entering reveals that region's capabilities; `leave_region` takes them away.
+  Every capability call goes through `invokeTool`, which re-checks the task allowance, the
+  presence session, approval and leases against the database on each call.
+
+A finished task turn is verified before it can succeed: the answer must be present and complete,
+at least one capability call must have succeeded when the task allows capabilities, and the
+gateway's own operation rows must agree with what the turn claims. With `WH_AGENTS_JUDGE_ENABLED`
+an independent model call, under the principal `verifier:centre` and given only the tool output
+and the answer, also has to find the answer grounded. A failed or unrunnable verification marks
+the task `failed`; a turn that hit the step limit or was stopped parks it as `blocked`; a cancel
+request is acknowledged as `cancelled`. Nothing is left `running` unattended, including after a
+restart: on start the runtime puts abandoned work back to `blocked` and mid-turn agents back to
+`idle`.
+
+Capabilities the centre executes itself are registered in `executors.ts` and offered only where
+they are both implemented and in the tenant's catalogue. Today that is `server.metrics.read.v1`,
+which reads the newest heartbeat each node reported. Settings: `WH_AGENTS_POLL_MS`,
+`WH_AGENTS_MAX_STEPS`, `WH_AGENTS_MAX_OUTPUT_TOKENS`, `WH_AGENTS_STEP_TIMEOUT_MS`,
+`WH_AGENTS_MAX_CONCURRENT_TURNS`.
+
+## Node agent
+
+`apps/node-agent` reports a machine to the centre and runs that machine's read-only capabilities.
+On the machine itself, as root, from the installed tree: `node scripts/enrol-node.mjs` signs in
+once, declares what the installed build implements and writes `/etc/world-harness-node.env` (mode
+600). `deploy/world-harness-node-agent.service` then runs the agent as an unprivileged transient
+user (`systemctl enable --now world-harness-node-agent`). It only dials out — one heartbeat every
+15 seconds carrying numbers, never a log line or a command line — and needs no inbound port.
+
+A machine that should not receive the whole checkout runs the single-file bundle instead:
+`pnpm --dir apps/node-agent bundle` writes `dist/agent.mjs` (Node 20+, self-contained); copy it to
+`/opt/world-harness-node/agent.mjs` and use `deploy/world-harness-node-agent-bundle.service`. The
+entry guard compares resolved paths, so the same bundle starts whether it is named `main.js` or
+`agent.mjs`.
+
 ## Layout and data governance
 
 `GET /api/v1/world/layout` returns the tenant's visual placements separately from the world

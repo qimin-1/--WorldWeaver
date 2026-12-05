@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BUILTIN_CAPABILITIES,
   effectiveRisk,
   isCapabilityName,
   isExclusiveMode,
@@ -165,6 +166,16 @@ describe('capability names', () => {
     expect(isCapabilityName('Server.Metrics.v1')).toBe(false);
     expect(isCapabilityName('server.metrics.v')).toBe(false);
     expect(isCapabilityName(123)).toBe(false);
+  });
+});
+
+describe('built-in catalogue descriptions', () => {
+  it('names the fields the metrics provider returns, so a criterion can be satisfiable', () => {
+    const metrics = BUILTIN_CAPABILITIES.find(
+      (definition) => definition.name === 'server.metrics.read.v1',
+    );
+    expect(metrics?.description).toContain('memory_total_bytes');
+    expect(metrics?.description).toContain('disk_available_bytes');
   });
 });
 

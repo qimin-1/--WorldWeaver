@@ -22,6 +22,33 @@ import type { SecretProvider } from '@world-harness/vault';
 
 import { resolveModelCredential } from './model-credentials.js';
 
+/** The engine an agent's active profile routes to right now, and the provider row it bills to. */
+export interface ResolvedModel {
+  readonly gateway: ModelGateway;
+  readonly model: string;
+  readonly providerSlug: string;
+  readonly providerId: string;
+  /** Highest sensitivity this route may carry (§9.2). */
+  readonly maxSensitivity: Sensitivity;
+}
+
+/** One row of the model usage ledger (§9.4). */
+export interface ModelUsageRecord {
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly agentInstanceId: string;
+  readonly taskId: string | null;
+  readonly attemptId: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costMinor: number | null;
+  readonly sensitivity: Sensitivity;
+  readonly traceId: string;
+  readonly status: 'succeeded' | 'failed';
+  readonly errorCode: string | null;
+}
+
 export interface ChatModelRuntime {
   completeChat(input: {
     tenantId: string;
@@ -31,6 +58,10 @@ export interface ChatModelRuntime {
     sensitivity: Sensitivity;
     traceId: string;
   }): Promise<{ content: string; providerSlug: string; model: string }>;
+  /** Resolve the engine the agent's active profile routes to. The agent runtime requires it. */
+  resolveModel?(input: { tenantId: string; agentInstanceId: string }): Promise<ResolvedModel>;
+  /** Write one usage-ledger row for a model call made through a resolved route. */
+  recordModelUsage?(record: ModelUsageRecord): Promise<void>;
 }
 
 export class ConfiguredModelRuntime implements ChatModelRuntime {
@@ -145,12 +176,12 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
     });
   }
 
-  private async gatewayFor(
+  private async routeFor(
     tenantId: string,
     providerSlug: string,
     model: string,
     maxSensitivity: Sensitivity,
-  ): Promise<ModelGateway> {
+  ): Promise<{ gateway: ModelGateway; providerId: string }> {
     const [row] = await this.db
       .select()
       .from(tables.modelProviders)
@@ -171,7 +202,7 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       throw new ProtocolError('PROVIDER_UNHEALTHY', `model provider ${providerSlug} is disabled`);
     }
     if (row.credentialRef?.startsWith('secret:environment/') && this.gateway !== null) {
-      return this.gateway;
+      return { gateway: this.gateway, providerId: row.id };
     }
 
     const credential = await resolveModelCredential(
@@ -207,7 +238,7 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
         supportsJsonMode: true,
       },
     });
-    return new ModelGateway({
+    const gateway = new ModelGateway({
       routes: [
         {
           provider,
@@ -221,6 +252,49 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       ],
       allowExternalSensitiveData: this.allowExternalSensitiveData,
     });
+    return { gateway, providerId: row.id };
+  }
+
+  async resolveModel(input: { tenantId: string; agentInstanceId: string }): Promise<ResolvedModel> {
+    await this.ensureCatalogue(input.tenantId);
+    const active = await activeModelProfile(this.db, input.tenantId, input.agentInstanceId);
+    const profile = await readModelProfile(this.db, input.tenantId, active.profileSlug);
+    const selected = profileModel(profile);
+    const maxSensitivity = profile.maxSensitivity as Sensitivity;
+    const route = await this.routeFor(
+      input.tenantId,
+      selected.providerSlug,
+      selected.model,
+      maxSensitivity,
+    );
+    return {
+      gateway: route.gateway,
+      model: selected.model,
+      providerSlug: selected.providerSlug,
+      providerId: route.providerId,
+      maxSensitivity,
+    };
+  }
+
+  async recordModelUsage(record: ModelUsageRecord): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await recordUsage(tx, {
+        tenantId: record.tenantId,
+        providerId: record.providerId,
+        model: record.model,
+        agentInstanceId: record.agentInstanceId,
+        taskId: record.taskId,
+        attemptId: record.attemptId,
+        contextRef: null,
+        inputTokens: record.inputTokens,
+        outputTokens: record.outputTokens,
+        costMinor: record.costMinor,
+        sensitivity: record.sensitivity,
+        traceId: record.traceId,
+        status: record.status,
+        errorCode: record.errorCode,
+      });
+    });
   }
 
   async completeChat(input: {
@@ -231,25 +305,15 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
     sensitivity: Sensitivity;
     traceId: string;
   }): Promise<{ content: string; providerSlug: string; model: string }> {
-    await this.ensureCatalogue(input.tenantId);
-    const active = await activeModelProfile(this.db, input.tenantId, input.agentInstanceId);
-    const profile = await readModelProfile(this.db, input.tenantId, active.profileSlug);
-    const selected = profileModel(profile);
-    const gateway = await this.gatewayFor(
-      input.tenantId,
-      selected.providerSlug,
-      selected.model,
-      profile.maxSensitivity as Sensitivity,
-    );
+    const route = await this.resolveModel(input);
 
-    const requestId = newId();
     let result: GatewayResult | undefined;
     let failure: unknown;
     try {
-      result = await gateway.call({
+      result = await route.gateway.call({
         request: {
-          model: selected.model,
-          requestId,
+          model: route.model,
+          requestId: newId(),
           sensitivity: input.sensitivity,
           messages: [
             {
@@ -267,40 +331,26 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       return {
         content: result.content,
         providerSlug: result.providerSlug,
-        model: result.resolvedModel ?? selected.model,
+        model: result.resolvedModel ?? route.model,
       };
     } catch (error) {
       failure = error;
       throw error;
     } finally {
-      await this.db.transaction(async (tx) => {
-        const [provider] = await tx
-          .select({ id: tables.modelProviders.id })
-          .from(tables.modelProviders)
-          .where(
-            and(
-              eq(tables.modelProviders.tenantId, input.tenantId),
-              eq(tables.modelProviders.slug, selected.providerSlug),
-            ),
-          )
-          .limit(1);
-        if (provider === undefined) return;
-        await recordUsage(tx, {
-          tenantId: input.tenantId,
-          providerId: provider.id,
-          model: selected.model,
-          agentInstanceId: input.agentInstanceId,
-          taskId: input.taskId,
-          attemptId: null,
-          contextRef: null,
-          inputTokens: result?.usage.inputTokens ?? 0,
-          outputTokens: result?.usage.outputTokens ?? 0,
-          costMinor: result?.costMinor ?? null,
-          sensitivity: input.sensitivity,
-          traceId: input.traceId,
-          status: result === undefined ? 'failed' : 'succeeded',
-          errorCode: failure instanceof ProtocolError ? failure.code : null,
-        });
+      await this.recordModelUsage({
+        tenantId: input.tenantId,
+        providerId: route.providerId,
+        model: route.model,
+        agentInstanceId: input.agentInstanceId,
+        taskId: input.taskId,
+        attemptId: null,
+        inputTokens: result?.usage.inputTokens ?? 0,
+        outputTokens: result?.usage.outputTokens ?? 0,
+        costMinor: result?.costMinor ?? null,
+        sensitivity: input.sensitivity,
+        traceId: input.traceId,
+        status: result === undefined ? 'failed' : 'succeeded',
+        errorCode: failure instanceof ProtocolError ? failure.code : null,
       });
     }
   }

@@ -21,7 +21,7 @@ import { createTx, type Db } from './db.js';
 import { withTransaction } from './transaction.js';
 import { aggregateStreams, events, outbox } from './schema.js';
 import { hasTestDatabase, testDb, useTestDatabase } from './__testdb.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 useTestDatabase();
 
@@ -96,6 +96,79 @@ describe.skipIf(!hasTestDatabase)(`EventStore (skipped: ${SKIP_REASON ?? 'no'})`
     for (let i = 1; i < sorted.length; i += 1) {
       expect(sorted[i]!.previousHash).toBe(sorted[i - 1]!.hash);
     }
+  });
+
+  it('continues a stream whose earlier events were written without this store', async () => {
+    // A seed or an import can write a timeline straight into `events`. The store must take
+    // those events as the record and go on from the last of them, not restart at sequence 1 and
+    // collide — the collision is what stopped reconciliation on a seeded deployment.
+    const { pool, tenantId, db } = testDb();
+    const taskId = newId();
+    const at = new Date().toISOString();
+    await db.insert(events).values([
+      {
+        eventId: newId(),
+        tenantId,
+        eventType: 'task.queued',
+        aggregateType: 'task',
+        aggregateId: taskId,
+        sequence: 1,
+        occurredAt: new Date(at),
+        receivedAt: new Date(at),
+        recordedAt: new Date(at),
+        sourceKind: 'system',
+        sourceId: 'seed',
+        subjectKind: 'task',
+        subjectId: taskId,
+        data: {},
+        hash: 'sha256:seeded-head',
+      },
+      {
+        eventId: newId(),
+        tenantId,
+        eventType: 'task.started',
+        aggregateType: 'task',
+        aggregateId: taskId,
+        sequence: 2,
+        occurredAt: new Date(at),
+        receivedAt: new Date(at),
+        recordedAt: new Date(at),
+        sourceKind: 'system',
+        sourceId: 'seed',
+        subjectKind: 'task',
+        subjectId: taskId,
+        data: {},
+        previousHash: 'sha256:seeded-head',
+        hash: null,
+      },
+    ]);
+
+    const appended = await withTransaction(pool, async (_tx, client) =>
+      new EventStore(createTx(client)).append(eventInput(tenantId, taskId), newId()),
+    );
+
+    expect(appended.sequence).toBe(3);
+
+    const stored = (
+      await db.select().from(events).where(eq(events.eventId, appended.envelope.event_id))
+    )[0]!;
+    // The head is the last stored event, whose hash is null here: the chain starts afresh on it.
+    expect(stored.previousHash).toBeNull();
+    expect(stored.hash).toMatch(/^sha256:/);
+
+    const stream = await db
+      .select()
+      .from(aggregateStreams)
+      .where(
+        and(
+          eq(aggregateStreams.tenantId, tenantId),
+          eq(aggregateStreams.aggregateType, 'task'),
+          eq(aggregateStreams.aggregateId, taskId),
+        ),
+      );
+    expect(stream).toHaveLength(1);
+    expect(Number(stream[0]!.lastSequence)).toBe(3);
+    expect(stream[0]!.lastHash).toBe(stored.hash);
   });
 
   it('rolls back the event when the business transaction fails (§30.1)', async () => {

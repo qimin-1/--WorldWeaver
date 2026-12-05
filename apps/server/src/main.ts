@@ -79,7 +79,7 @@ import {
   closeSession,
   completeDrain,
   drainStatus,
-  enterRegion,
+  enterRegionForTask,
   revokeSession as revokePresenceSession,
   sessionsInRegion,
   suspendAllSessions,
@@ -215,11 +215,23 @@ import {
 } from './auth.js';
 import { ConfiguredModelRuntime, type ChatModelRuntime } from './model-runtime.js';
 import {
+  assertCanRunAgents,
+  countConnectedModelProviders,
+  startAgentRuntimeForServer,
+} from './agent-runtime/index.js';
+import {
   connectModelProvider,
   disableModelProvider,
   probeModelProvider,
 } from './model-provider-admin.js';
 import { registerReadApi } from './read-api.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /** The model runtime the routes use. `main` hands it to the agent runtime. */
+    modelRuntime: ChatModelRuntime;
+  }
+}
 
 // Captured once when the module loads, which is process start for the server entry point. The
 // health response must describe the process lifetime, not the moment of the request.
@@ -263,11 +275,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   if (modelRuntime instanceof ConfiguredModelRuntime) {
     for (const tenant of tenantRows) await modelRuntime.ensureCatalogue(tenant.id);
   }
+
+  /**
+   * With the agent runtime on, a message is answered by the agent itself: the runtime claims it,
+   * runs a turn with tools, and posts the reply (§8.3, §8.5). The route then only acknowledges
+   * it. The synchronous single-shot reply further down is kept for deployments with the runtime
+   * off, so a chat box never silently stops answering.
+   */
+  const agentsAnswer = config.agents.enabled;
+  if (agentsAnswer) assertCanRunAgents(modelRuntime);
+
   const app = Fastify({
     logger: { level: config.logging.level },
     // Request bodies are small by design; a huge body is a mistake or an attack (§43.9).
     bodyLimit: 1_000_000,
   });
+  app.decorate('modelRuntime', modelRuntime);
 
   await app.register(fastifyCookie);
   await app.register(fastifyWebsocket);
@@ -887,6 +910,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           );
         });
 
+        if (agentsAnswer) {
+          // Accepted, not answered: the reply arrives as the agent's next assistant message.
+          return reply.code(202).send({ message_id: messageId, kind, status: 'accepted' });
+        }
+
         let assistant: { content: string; provider_slug: string; model: string } | undefined;
         let modelError: { code: string; message: string } | undefined;
         if (kind === 'query' || kind === 'suggestion') {
@@ -1029,175 +1057,49 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         throw new ProtocolError('VALIDATION_FAILED', 'purpose must be worker or observer');
       }
 
-      const result = await withTransaction(pool, async (_tx, client) => {
-        const tx = createTx(client);
-
-        const [task] = await tx
-          .select()
-          .from(tables.tasks)
-          .where(and(eq(tables.tasks.tenantId, identity.tenantId), eq(tables.tasks.id, taskId)))
-          .limit(1);
-        if (task === undefined) {
-          throw new ProtocolError('VALIDATION_FAILED', `task ${taskId} does not exist`);
-        }
-        if (['succeeded', 'failed', 'cancelled', 'partially_succeeded'].includes(task.status)) {
-          throw new ProtocolError('VALIDATION_FAILED', `task is already ${task.status}`);
-        }
-
-        const allowedRegions = Array.isArray(task.allowedRegions)
-          ? (task.allowedRegions as string[])
-          : [];
-        if (allowedRegions.length > 0 && !allowedRegions.includes(request.params.id)) {
-          throw new ProtocolError('PERMISSION_DENIED', 'the task is not allowed in this region', {
-            details: { region_id: request.params.id, allowed_regions: allowedRegions },
-          });
-        }
-
-        const [region] = await tx
-          .select()
-          .from(tables.regions)
-          .where(
-            and(
-              eq(tables.regions.tenantId, identity.tenantId),
-              eq(tables.regions.id, request.params.id),
-            ),
-          )
-          .limit(1);
-        if (region === undefined) {
-          throw new ProtocolError(
-            'VALIDATION_FAILED',
-            `region ${request.params.id} does not exist`,
-          );
-        }
-
-        // The task pins an attempt; its agent is the natural principal. An explicit override is
-        // allowed for an observer session, but it must still be an instance of this tenant.
-        let agentInstanceId = request.body?.agent_instance_id;
-        if (agentInstanceId === undefined && task.currentAttemptId !== null) {
-          const [attempt] = await tx
-            .select({ agentInstanceId: tables.taskAttempts.agentInstanceId })
-            .from(tables.taskAttempts)
-            .where(
-              and(
-                eq(tables.taskAttempts.tenantId, identity.tenantId),
-                eq(tables.taskAttempts.id, task.currentAttemptId),
-              ),
-            )
-            .limit(1);
-          agentInstanceId = attempt?.agentInstanceId ?? undefined;
-        }
-        if (agentInstanceId === undefined || agentInstanceId.length === 0) {
-          throw new ProtocolError(
-            'VALIDATION_FAILED',
-            'agent_instance_id is required when the task has no assigned attempt',
-          );
-        }
-        const [agent] = await tx
-          .select({ id: tables.agentInstances.id })
-          .from(tables.agentInstances)
-          .where(
-            and(
-              eq(tables.agentInstances.tenantId, identity.tenantId),
-              eq(tables.agentInstances.id, agentInstanceId),
-            ),
-          )
-          .limit(1);
-        if (agent === undefined) {
-          throw new ProtocolError(
-            'VALIDATION_FAILED',
-            `agent instance ${agentInstanceId} does not exist`,
-          );
-        }
-
-        const taskCapabilities = Array.isArray(task.allowedCapabilities)
-          ? (task.allowedCapabilities as string[])
-          : [];
-        const requested = request.body?.requested_capabilities ?? taskCapabilities;
-        if (requested.length === 0) {
-          throw new ProtocolError('VALIDATION_FAILED', 'the task allows no capabilities');
-        }
-        const outsideTask = requested.filter(
-          (capability) => taskCapabilities.length > 0 && !taskCapabilities.includes(capability),
-        );
-        if (outsideTask.length > 0) {
-          throw new ProtocolError(
-            'PERMISSION_DENIED',
-            'requested capabilities are outside the task allowance',
-            { details: { outside_task: outsideTask } },
-          );
-        }
-
-        // A deployed region version is the declared capability set. Regions that predate a
-        // deployment fall back to the task allowance rather than inventing capabilities.
-        const [version] = await tx
-          .select({ bundle: tables.regionVersions.bundle })
-          .from(tables.regionVersions)
-          .where(
-            and(
-              eq(tables.regionVersions.tenantId, identity.tenantId),
-              eq(tables.regionVersions.regionId, request.params.id),
-            ),
-          )
-          .orderBy(desc(tables.regionVersions.versionNo))
-          .limit(1);
-        const bundleCapabilities =
-          version !== undefined &&
-          version.bundle !== null &&
-          typeof version.bundle === 'object' &&
-          Array.isArray((version.bundle as { capabilities?: unknown }).capabilities)
-            ? (version.bundle as { capabilities: string[] }).capabilities
-            : [];
-        const regionCapabilities =
-          bundleCapabilities.length > 0 ? bundleCapabilities : taskCapabilities;
-
-        const [policy] = await tx
-          .select({ currentVersion: tables.policies.currentVersion })
-          .from(tables.policies)
-          .where(eq(tables.policies.tenantId, identity.tenantId))
-          .orderBy(desc(tables.policies.currentVersion))
-          .limit(1);
-
-        const nowMs = Date.now();
-        const declaredCapacity = await capacityForRegion(tx, identity.tenantId, request.params.id, {
+      // The policy that decides whether this agent may be present in this region for this task
+      // lives in one place, shared with the agent's own enter_region tool.
+      const declaredCapacity = await withTransaction(pool, (tx) =>
+        capacityForRegion(tx, identity.tenantId, request.params.id, {
           max_workers: config.regions.defaultMaxWorkers,
           max_observers: config.regions.defaultMaxObservers,
           session_ttl_seconds: config.regions.defaultSessionTtlSeconds,
-        });
-        const sessionTtlSeconds =
-          request.body?.session_ttl_seconds === undefined
-            ? Math.min(declaredCapacity.session_ttl_seconds, config.sessions.maxTtlSeconds)
-            : Math.min(
-                Math.max(1, Math.floor(request.body.session_ttl_seconds)),
-                config.sessions.maxTtlSeconds,
-              );
-        const capacity = { ...declaredCapacity, session_ttl_seconds: sessionTtlSeconds };
+        }),
+      );
+      const sessionTtlSeconds =
+        request.body?.session_ttl_seconds === undefined
+          ? Math.min(declaredCapacity.session_ttl_seconds, config.sessions.maxTtlSeconds)
+          : Math.min(
+              Math.max(1, Math.floor(request.body.session_ttl_seconds)),
+              config.sessions.maxTtlSeconds,
+            );
 
-        const session = await enterRegion(tx, {
+      const result = await withTransaction(pool, (tx) =>
+        enterRegionForTask(tx, {
           tenantId: identity.tenantId,
           regionId: request.params.id,
-          agentInstanceId,
           taskId,
           purpose,
-          requestedCapabilities: requested,
-          regionCapabilities,
-          dataScope: request.body?.data_scope ?? {},
-          capacity,
-          policyVersion: policy?.currentVersion ?? 1,
-          taskDeadlineMs: nowMs + capacity.session_ttl_seconds * 1000,
-          nowMs,
-        });
-
-        return {
-          presence_session_id: session.id,
-          region_id: session.regionId,
-          task_id: session.taskId,
-          agent_instance_id: session.agentInstanceId,
-          purpose: session.purpose,
-          status: 'active',
-          allowed_capabilities: session.allowedCapabilities,
-          expires_at: session.expiresAt,
-        };
-      });
+          ...(request.body?.agent_instance_id === undefined
+            ? {}
+            : { agentInstanceId: request.body.agent_instance_id }),
+          ...(request.body?.requested_capabilities === undefined
+            ? {}
+            : { requestedCapabilities: request.body.requested_capabilities }),
+          ...(request.body?.data_scope === undefined ? {} : { dataScope: request.body.data_scope }),
+          capacity: declaredCapacity,
+          sessionTtlSeconds,
+        }),
+      ).then((session) => ({
+        presence_session_id: session.id,
+        region_id: session.regionId,
+        task_id: session.taskId,
+        agent_instance_id: session.agentInstanceId,
+        purpose: session.purpose,
+        status: 'active' as const,
+        allowed_capabilities: session.allowedCapabilities,
+        expires_at: session.expiresAt,
+      }));
 
       return reply.code(201).send(result);
     } catch (err) {
@@ -3892,8 +3794,37 @@ export async function main(): Promise<void> {
       })
     : null;
 
+  /**
+   * The agent runtime (§8.3) is what makes the agents act: it answers inbox messages and runs
+   * dispatched tasks with the model. With it off the world still works — regions, tasks,
+   * approvals — only no agent takes a step on its own.
+   */
+  const agentRuntime = config.agents.enabled
+    ? startAgentRuntimeForServer({
+        config,
+        pool,
+        db,
+        modelRuntime: app.modelRuntime,
+        log: (line) => process.stdout.write(`${line}\n`),
+      })
+    : null;
+  if (agentRuntime !== null) {
+    // Reported, never fatal. A provider may be connected through the console at any time, and a
+    // deployment without one still serves everything else; its agents answer with a failure
+    // notice until then. Demanding one at startup took a working deployment down once.
+    const connected = await countConnectedModelProviders(db);
+    process.stdout.write(
+      `agent runtime: started, ${connected} model provider(s) connected${
+        connected === 0 ? '; agents will answer with a failure notice until one is' : ''
+      }\n`,
+    );
+  }
+
   const shutdown = async (): Promise<void> => {
     worker?.stop();
+    // Turns in flight are cancelled and waited for. A task they were running is parked, not
+    // failed: stopping the process is not a verdict on the work.
+    await agentRuntime?.stop();
     await app.close();
     await pool.end();
     process.exit(0);

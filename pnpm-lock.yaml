@@ -274,6 +274,9 @@ importers:
       '@world-harness/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@world-harness/schemas':
+        specifier: workspace:*
+        version: link:../schemas
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)

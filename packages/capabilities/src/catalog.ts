@@ -97,6 +97,26 @@ export async function getCapability(
   return rows[0] === undefined ? null : toView(rows[0]);
 }
 
+/**
+ * Look a capability up by its dotted name.
+ *
+ * Names are unique per tenant within a major version; when more than one major is registered the
+ * highest wins, which is the version a new call should be bound to.
+ */
+export async function capabilityByName(
+  db: Db,
+  tenantId: string,
+  name: string,
+): Promise<CapabilityView | null> {
+  const rows = await db
+    .select()
+    .from(tables.capabilities)
+    .where(and(eq(tables.capabilities.tenantId, tenantId), eq(tables.capabilities.name, name)))
+    .orderBy(desc(tables.capabilities.major))
+    .limit(1);
+  return rows[0] === undefined ? null : toView(rows[0]);
+}
+
 export async function listProviders(db: Db, tenantId: string): Promise<readonly ProviderView[]> {
   const rows = await db
     .select()

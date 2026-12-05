@@ -120,9 +120,28 @@ const read = (
 
 export const BUILTIN_CAPABILITIES: readonly CapabilityDefinition[] = [
   read('code.repository.inspect.v1', 'Inspect an authorised repository', 'internal'),
-  read('server.metrics.read.v1', 'Read server resource metrics', 'internal'),
-  read('server.service.status.v1', 'Read an allow-listed service state', 'internal'),
-  read('server.logs.read.v1', 'Read bounded allow-listed service logs', 'private'),
+  // A manager writes completion criteria from this text. Naming the fields the provider actually
+  // returns is what keeps a criterion satisfiable; "resource metrics" alone invites a standard no
+  // tool can meet.
+  read(
+    'server.metrics.read.v1',
+    'Read server resource metrics. One entry per node: node_id, hostname, status, online, ' +
+      'observed_at, age_seconds, cpu_percent, memory_used_bytes, memory_total_bytes, ' +
+      'disk_used_percent, disk_total_bytes, disk_available_bytes, load_avg. A node that has never ' +
+      'reported has observed_at null and every numeric field null.',
+    'internal',
+  ),
+  read(
+    'server.service.status.v1',
+    'Read an allow-listed service state. Returns unit, active_state, sub_state and active (a ' +
+      'boolean).',
+    'internal',
+  ),
+  read(
+    'server.logs.read.v1',
+    'Read bounded allow-listed service logs. Returns unit, lines (bounded), truncated and since.',
+    'private',
+  ),
   read('device.state.read.v1', 'Read authorised device state', 'private'),
   read('shop.order.read.v1', 'Read authorised shop orders', 'private'),
   read('shop.product.read.v1', 'Read authorised shop products', 'internal'),
@@ -169,11 +188,15 @@ export const BUILTIN_CAPABILITIES: readonly CapabilityDefinition[] = [
 export async function seedBuiltinCapabilities(db: Db | Tx, tenantId: string): Promise<number> {
   for (const definition of BUILTIN_CAPABILITIES) {
     validateCapability(definition);
+    const values = row(definition, tenantId);
     await db
       .insert(tables.capabilities)
-      .values(row(definition, tenantId))
-      .onConflictDoNothing({
+      .values(values)
+      // The built-in catalogue follows this file: a description improved in code must reach a
+      // tenant whose row was seeded by an older build, or the manager keeps reading old text.
+      .onConflictDoUpdate({
         target: [tables.capabilities.tenantId, tables.capabilities.name, tables.capabilities.major],
+        set: { description: values.description, updatedAt: new Date() },
       });
   }
   return BUILTIN_CAPABILITIES.length;

@@ -37,6 +37,31 @@ export function validateDocument(name: SchemaName, value: unknown): ValidationRe
   if (validate === undefined) {
     throw new Error(`no schema registered for ${name}`);
   }
+  return problemsOf(validate, value);
+}
+
+/** Validators for schemas that arrive at runtime, keyed by the schema object itself. */
+const compiledSchemas = new WeakMap<object, ValidateFunction>();
+
+/**
+ * Validate a value against a schema supplied at runtime — a capability's argument schema, for
+ * one. Compiled once per schema object, so a registry that keeps its schemas stable pays for
+ * compilation once. A schema that does not compile throws: that is a defect in the registry, not
+ * in the value.
+ */
+export function validateValue(
+  schema: Readonly<Record<string, unknown>>,
+  value: unknown,
+): ValidationResult {
+  let validate = compiledSchemas.get(schema);
+  if (validate === undefined) {
+    validate = ajv.compile(schema as AnySchemaObject);
+    compiledSchemas.set(schema, validate);
+  }
+  return problemsOf(validate, value);
+}
+
+function problemsOf(validate: ValidateFunction, value: unknown): ValidationResult {
   if (validate(value)) return { valid: true, problems: [] };
 
   const problems = (validate.errors ?? []).map((error) => {

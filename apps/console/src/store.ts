@@ -39,6 +39,7 @@ import {
   type WorldLayoutResponse,
   type WorldView,
 } from './api';
+import { newestReply } from './replies';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 export type Section =
@@ -220,6 +221,10 @@ function notify(tone: 'ok' | 'bad' | 'info', text: string): void {
 function message(err: unknown, fallback: string): string {
   return err instanceof ApiFailure ? err.detail.message : fallback;
 }
+
+/** How long the console keeps looking for an agent's reply, and how often. */
+const REPLY_WAIT_MS = 180_000;
+const REPLY_POLL_MS = 2_000;
 
 /* ------------------------------------------------------------------ derived */
 
@@ -563,6 +568,15 @@ export const store = {
 
   async sendMessage(agentId: string, text: string): Promise<void> {
     try {
+      // The newest reply before sending, so the one that follows can be told apart from history.
+      let lastReplyId: string | undefined;
+      try {
+        const before = await api.agent(agentId);
+        lastReplyId = newestReply(before.messages)?.id;
+      } catch {
+        /* nothing to compare against; the first reply seen counts as the answer */
+      }
+
       const result = await api.sendMessage(agentId, text);
       if (result.model_error !== undefined) {
         notify('bad', result.model_error.message);
@@ -572,8 +586,40 @@ export const store = {
         notify('info', '消息已入队');
       }
       await this.selectAgent(agentId);
+      if (result.status === 'accepted') {
+        void this.awaitReply(agentId, lastReplyId);
+      }
     } catch (err) {
       notify('bad', message(err, '发送失败'));
+    }
+  },
+
+  /**
+   * With the agent runtime on, the agent answers in its own time: the reply is its next
+   * assistant message. Until it arrives the panel is kept current, so the agent's status and
+   * step are seen changing.
+   */
+  async awaitReply(agentId: string, lastReplyId: string | undefined): Promise<void> {
+    const deadline = Date.now() + REPLY_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, REPLY_POLL_MS));
+      // The user moved to another panel: nothing to keep updating here.
+      if (state.selectedAgentId !== agentId) return;
+      try {
+        const detail = await api.agent(agentId);
+        if (state.selectedAgentId !== agentId) return;
+        state.agentDetail = detail;
+        state.agentDetailId = agentId;
+        const reply = newestReply(detail.messages);
+        if (reply === undefined || reply.id === lastReplyId) continue;
+        const by = reply.body;
+        if (by.provider_slug !== undefined && by.model !== undefined) {
+          notify('ok', `${by.provider_slug} / ${by.model} 已回复`);
+        }
+        return;
+      } catch {
+        // A failed poll is not a lost reply; try again until the deadline.
+      }
     }
   },
 

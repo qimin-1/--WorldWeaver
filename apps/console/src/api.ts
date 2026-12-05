@@ -178,7 +178,7 @@ export interface AgentDetail {
   messages: {
     id: string;
     kind: string;
-    body: { text?: string; from?: string };
+    body: { text?: string; from?: string; provider_slug?: string; model?: string };
     claimed_at: string | null;
     created_at: string;
   }[];
@@ -605,6 +605,8 @@ export const api = {
     request<{
       message_id: string;
       kind: string;
+      /** `accepted`: the agent runtime answers in its own time and the reply is posted as a message. */
+      status?: 'accepted';
       reply?: { content: string; provider_slug: string; model: string };
       model_error?: { code: string; message: string };
     }>(`/api/v1/agents/${encodeURIComponent(id)}/messages`, {

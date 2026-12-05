@@ -47,6 +47,16 @@ export {
 export { collectMetrics, type MetricsSnapshot } from './metrics.js';
 
 export {
+  createGatewayPorts,
+  operationsForAttempt,
+  concludeOperation,
+  type GatewayPortsOptions,
+  type ConsumeApprovalInput,
+  type OperationEvidenceRow,
+  type OperationVerdict,
+} from './tool-gateway.js';
+
+export {
   raiseAlert,
   listAlerts,
   acknowledgeAlert,

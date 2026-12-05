@@ -65,12 +65,20 @@ export {
 export {
   listCapabilities,
   getCapability,
+  capabilityByName,
   listProviders,
   listProviderBindings,
   type CapabilityView,
   type ProviderView,
   type ProviderBindingView,
 } from './catalog.js';
+
+export {
+  createArgumentValidator,
+  type ArgumentValidator,
+  type ParameterSchema,
+  type ParameterSchemas,
+} from './tool-parameters.js';
 
 export { registerCapability, seedBuiltinCapabilities, BUILTIN_CAPABILITIES } from './register.js';
 

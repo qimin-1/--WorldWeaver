@@ -23,6 +23,8 @@ scripts/.private-hosts
 .data/
 tmp/
 *.log
+# real-browser evidence screenshots from scripts/*.e2e.mjs (never part of a build)
+shots-console/
 
 # IDE / OS
 .idea/

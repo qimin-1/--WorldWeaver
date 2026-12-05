@@ -708,7 +708,10 @@ export const NODE_HEARTBEAT: JsonSchema = object(
       {
         cpuPercent: { type: 'number', minimum: 0, maximum: 100 },
         memoryUsedBytes: { type: 'integer', minimum: 0 },
+        memoryTotalBytes: { type: 'integer', minimum: 0 },
         diskUsedPercent: { type: 'number', minimum: 0, maximum: 100 },
+        diskTotalBytes: { type: 'integer', minimum: 0 },
+        diskAvailableBytes: { type: 'integer', minimum: 0 },
         loadAvg: array({ type: 'number' }, 1),
         runningTasks: { type: 'integer', minimum: 0 },
       },

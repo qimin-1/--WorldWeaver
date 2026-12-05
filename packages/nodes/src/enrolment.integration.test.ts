@@ -167,7 +167,12 @@ describe.skipIf(!hasTestDatabase)('node enrolment and heartbeat (§21)', () => {
     expect(result.accepted).toBe(true);
     expect(result.authorisedCapabilities).toHaveLength(2);
 
-    const beats = await db.select().from(tables.nodeHeartbeats);
+    // Counted inside this tenant only: test files run side by side, and another file may be
+    // recording heartbeats of its own at this moment.
+    const beats = await db
+      .select()
+      .from(tables.nodeHeartbeats)
+      .where(eq(tables.nodeHeartbeats.tenantId, tenantId));
     expect(beats).toHaveLength(1);
   });
 

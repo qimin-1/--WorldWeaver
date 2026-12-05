@@ -28,7 +28,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import {
   EVENT_SPEC_VERSION,
@@ -248,8 +248,11 @@ export class EventStore {
   /**
    * Read (and lock) an aggregate's current position.
    *
-   * The lock is on the aggregate's row in `aggregate_streams`; a missing row means the
-   * aggregate has no events yet, so the caller starts at 0 with no previous hash.
+   * The lock is on the aggregate's row in `aggregate_streams`; a missing row normally means the
+   * aggregate has no events yet. But events can also reach `events` without this store — a seed
+   * writing a timeline, an import — and then the events themselves are the record. Taking the
+   * last of them as the head is what lets the store continue such a stream instead of colliding
+   * with its first sequence.
    */
   private async lockStream(
     tenantId: string,
@@ -269,8 +272,25 @@ export class EventStore {
       .for('update');
 
     const row = rows[0];
-    if (row === undefined) return { lastSequence: 0, previousHash: null };
-    return { lastSequence: Number(row.lastSequence), previousHash: row.lastHash };
+    if (row !== undefined) {
+      return { lastSequence: Number(row.lastSequence), previousHash: row.lastHash };
+    }
+
+    const written = await this.tx
+      .select({ sequence: events.sequence, hash: events.hash })
+      .from(events)
+      .where(
+        and(
+          eq(events.aggregateType, aggregateType),
+          eq(events.aggregateId, aggregateId),
+          eq(events.tenantId, tenantId),
+        ),
+      )
+      .orderBy(desc(events.sequence))
+      .limit(1);
+    const last = written[0];
+    if (last === undefined) return { lastSequence: 0, previousHash: null };
+    return { lastSequence: Number(last.sequence), previousHash: last.hash };
   }
 
   private async advanceStream(

@@ -16,6 +16,8 @@
  * restart needs an independent health check on top (§13.2).
  */
 
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { ProtocolError } from '@world-harness/protocol';
 
 import {
@@ -33,10 +35,14 @@ import {
 export interface MetricsReading {
   readonly cpuCount: number;
   readonly loadAvg: readonly number[];
+  /** Busy CPU share sampled over a short interval; `null` when two readings gave no delta. */
+  readonly cpuUsedPercent: number | null;
   readonly memoryTotalBytes: number;
   readonly memoryAvailableBytes: number;
   readonly uptimeSeconds: number;
   readonly diskUsedPercent: number | null;
+  readonly diskTotalBytes: number | null;
+  readonly diskAvailableBytes: number | null;
 }
 
 /**
@@ -44,13 +50,21 @@ export interface MetricsReading {
  *
  * All values come from fixed `/proc` files and fixed commands with no arguments, so there is no
  * input to this capability at all.
+ *
+ * CPU usage is measured from two `/proc/stat` samples 250 ms apart: the load average divided by
+ * the core count is run-queue pressure, not a share of the CPU, and reporting it as `cpu_percent`
+ * told a reader something the number did not mean. A memory figure without its total could not
+ * answer "how full is it" either, so the reading carries both sides.
  */
 export async function readMetrics(): Promise<MetricsReading> {
+  const firstCpu = await readProcFile('/proc/stat');
   const loadavg = await readProcFile('/proc/loadavg');
   const meminfo = await readProcFile('/proc/meminfo');
   const uptime = await readProcFile('/proc/uptime');
   const df = await dfRoot();
   const nproc = await cpuCount();
+  await sleep(250);
+  const secondCpu = await readProcFile('/proc/stat');
 
   const loadParts = loadavg.stdout
     .trim()
@@ -62,15 +76,56 @@ export async function readMetrics(): Promise<MetricsReading> {
   const mem = parseMeminfo(meminfo.stdout);
   const uptimeSeconds = Number.parseFloat(uptime.stdout.trim().split(/\s+/)[0] ?? '0');
   const cpu = Number.parseInt(nproc.stdout.trim(), 10);
+  const disk = parseDfUsage(df.stdout);
+  const before = parseCpuTimes(firstCpu.stdout);
+  const after = parseCpuTimes(secondCpu.stdout);
 
   return {
     cpuCount: Number.isFinite(cpu) && cpu > 0 ? cpu : 1,
     loadAvg: loadParts,
+    cpuUsedPercent: before === null || after === null ? null : cpuBusyPercent(before, after),
     memoryTotalBytes: mem.total,
     memoryAvailableBytes: mem.available,
     uptimeSeconds: Number.isFinite(uptimeSeconds) ? uptimeSeconds : 0,
-    diskUsedPercent: parseDfUsedPercent(df.stdout),
+    diskUsedPercent: disk.usedPercent,
+    diskTotalBytes: disk.totalBytes,
+    diskAvailableBytes: disk.availableBytes,
   };
+}
+
+interface CpuTimes {
+  readonly total: number;
+  readonly idle: number;
+}
+
+/**
+ * Read the aggregate `cpu` line of `/proc/stat`.
+ *
+ * The fields are user nice system idle iowait irq softirq steal; `guest` and `guest_nice` are
+ * left out because Linux already counts guest time inside user time. A line that does not parse
+ * gives `null` instead of an invented number.
+ */
+function parseCpuTimes(text: string): CpuTimes | null {
+  const line = text.split('\n').find((candidate) => candidate.startsWith('cpu '));
+  if (line === undefined) return null;
+  const fields = line.trim().split(/\s+/).slice(1).map(Number);
+  if (fields.length < 4 || fields.some((value) => !Number.isFinite(value) || value < 0)) {
+    return null;
+  }
+  const [user = 0, nice = 0, system = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0] =
+    fields;
+  return {
+    total: user + nice + system + idle + iowait + irq + softirq + steal,
+    idle: idle + iowait,
+  };
+}
+
+/** Busy share of the CPU between two samples, as a whole percentage. */
+function cpuBusyPercent(before: CpuTimes, after: CpuTimes): number | null {
+  const total = after.total - before.total;
+  const idle = after.idle - before.idle;
+  if (total <= 0 || idle < 0 || idle > total) return null;
+  return Math.min(100, Math.max(0, Math.round(((total - idle) / total) * 100)));
 }
 
 function parseMeminfo(text: string): { total: number; available: number } {
@@ -88,14 +143,32 @@ function parseMeminfo(text: string): { total: number; available: number } {
   return { total, available };
 }
 
-function parseDfUsedPercent(text: string): number | null {
-  // `df -P` output: a header line then one line per filesystem; the percentage is the 5th field.
+interface DiskUsage {
+  readonly usedPercent: number | null;
+  readonly totalBytes: number | null;
+  readonly availableBytes: number | null;
+}
+
+/**
+ * Read the root filesystem line of `df -P` (POSIX output: 1024-byte blocks on GNU).
+ *
+ * `Capacity` is the used percentage and `Available` is what a non-root writer can still use —
+ * both are reported, because a percentage alone cannot tell 28% of 200 GB from 28% of 20 GB.
+ */
+function parseDfUsage(text: string): DiskUsage {
   const data = text.trim().split('\n')[1];
-  if (data === undefined) return null;
-  const percentField = data.split(/\s+/).find((field) => field.endsWith('%'));
-  if (percentField === undefined) return null;
-  const value = Number.parseInt(percentField, 10);
-  return Number.isFinite(value) ? value : null;
+  if (data === undefined) return { usedPercent: null, totalBytes: null, availableBytes: null };
+  const fields = data.split(/\s+/);
+  const percentField = fields.find((field) => field.endsWith('%'));
+  const percent = percentField === undefined ? null : Number.parseInt(percentField, 10);
+  const totalBlocks = Number.parseInt(fields[1] ?? '', 10);
+  const availableBlocks = Number.parseInt(fields[3] ?? '', 10);
+  return {
+    usedPercent: percent !== null && Number.isFinite(percent) ? percent : null,
+    totalBytes: Number.isFinite(totalBlocks) && totalBlocks >= 0 ? totalBlocks * 1024 : null,
+    availableBytes:
+      Number.isFinite(availableBlocks) && availableBlocks >= 0 ? availableBlocks * 1024 : null,
+  };
 }
 
 export interface ServiceStatus {

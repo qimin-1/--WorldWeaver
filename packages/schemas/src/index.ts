@@ -10,6 +10,7 @@ export { SCHEMAS, MIGRATION_STAGES, MIGRATION_FAILURES } from './documents.js';
 export type { JsonSchema, SchemaName } from './documents.js';
 export {
   validateDocument,
+  validateValue,
   assertDocument,
   schemaFor,
   schemaNames,

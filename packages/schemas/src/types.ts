@@ -321,7 +321,10 @@ export interface NodeHeartbeatDocument {
   readonly summary?: {
     readonly cpuPercent?: number;
     readonly memoryUsedBytes?: number;
+    readonly memoryTotalBytes?: number;
     readonly diskUsedPercent?: number;
+    readonly diskTotalBytes?: number;
+    readonly diskAvailableBytes?: number;
     readonly loadAvg?: readonly number[];
     readonly runningTasks?: number;
   };

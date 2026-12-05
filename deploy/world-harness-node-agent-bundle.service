@@ -1,0 +1,29 @@
+[Unit]
+Description=World Harness (织界) node agent (single-file bundle)
+Documentation=file:/opt/world-harness-node/README
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# A machine enrolled as a node runs the agent, not the centre. DynamicUser gives it no name, no
+# home and no writable path of its own; the bundle needs nothing but Node and /proc.
+DynamicUser=yes
+WorkingDirectory=/opt/world-harness-node
+EnvironmentFile=/etc/world-harness-node.env
+ExecStart=/usr/bin/node /opt/world-harness-node/agent.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

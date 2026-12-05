@@ -28,8 +28,13 @@ export interface CommandResult {
   readonly truncated: boolean;
 }
 
-/** The exact `/proc` files this agent may read. */
-export const ALLOWED_PROC_FILES = ['/proc/loadavg', '/proc/meminfo', '/proc/uptime'] as const;
+/** The exact `/proc` files this agent may read. All of them are counters and numbers. */
+export const ALLOWED_PROC_FILES = [
+  '/proc/loadavg',
+  '/proc/meminfo',
+  '/proc/stat',
+  '/proc/uptime',
+] as const;
 export type AllowedProcFile = (typeof ALLOWED_PROC_FILES)[number];
 
 export function isAllowedProcFile(value: string): value is AllowedProcFile {

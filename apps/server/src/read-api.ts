@@ -1481,7 +1481,10 @@ export function registerReadApi(ctx: ReadApiContext): void {
             summary: (body.summary ?? {}) as {
               cpuPercent?: number;
               memoryUsedBytes?: number;
+              memoryTotalBytes?: number;
               diskUsedPercent?: number;
+              diskTotalBytes?: number;
+              diskAvailableBytes?: number;
               loadAvg?: readonly number[];
               runningTasks?: number;
             },

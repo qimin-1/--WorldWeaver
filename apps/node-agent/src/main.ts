@@ -17,7 +17,9 @@
  * `linux-readonly.ts` and `os-commands.ts`.
  */
 
+import { realpathSync } from 'node:fs';
 import { hostname as osHostname, platform, arch, release } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 import { ProtocolError } from '@world-harness/protocol';
 
@@ -43,7 +45,10 @@ export interface HeartbeatPayload {
   readonly summary: {
     readonly cpuPercent: number;
     readonly memoryUsedBytes: number;
+    readonly memoryTotalBytes: number;
     readonly diskUsedPercent: number | null;
+    readonly diskTotalBytes: number | null;
+    readonly diskAvailableBytes: number | null;
     readonly loadAvg: readonly number[];
   };
   readonly bufferedEvents: number;
@@ -215,15 +220,21 @@ export async function buildHeartbeat(
   const reading = metrics as {
     cpuCount: number;
     loadAvg: readonly number[];
+    cpuUsedPercent: number | null;
     memoryTotalBytes: number;
     memoryAvailableBytes: number;
     diskUsedPercent: number | null;
+    diskTotalBytes: number | null;
+    diskAvailableBytes: number | null;
   };
 
   const used = Math.max(0, reading.memoryTotalBytes - reading.memoryAvailableBytes);
   const loadOne = reading.loadAvg[0] ?? 0;
-  const cpuPercent =
+  // CPU usage from /proc/stat when two samples gave a delta; the normalized load average is only
+  // a fallback, and it is still called what it is: load pressure, not CPU time.
+  const loadPercent =
     reading.cpuCount > 0 ? Math.min(100, Math.round((loadOne / reading.cpuCount) * 100)) : 0;
+  const cpuPercent = reading.cpuUsedPercent ?? loadPercent;
 
   return {
     nodeId: config.nodeId,
@@ -233,7 +244,10 @@ export async function buildHeartbeat(
     summary: {
       cpuPercent,
       memoryUsedBytes: used,
+      memoryTotalBytes: reading.memoryTotalBytes,
       diskUsedPercent: reading.diskUsedPercent,
+      diskTotalBytes: reading.diskTotalBytes,
+      diskAvailableBytes: reading.diskAvailableBytes,
       loadAvg: reading.loadAvg,
     },
     bufferedEvents: 0,
@@ -456,4 +470,39 @@ export async function main(): Promise<void> {
       iterations: 1,
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/**
+ * Start only when this module is the process entry.
+ *
+ * Tests and the enrolment tooling import this module for its exported functions; neither may
+ * open a heartbeat loop as a side effect. Without this call `node dist/main.js` defined
+ * everything and exited at once, which is what the first deployment attempt ran into.
+ *
+ * The comparison is by resolved path rather than by suffix: a node deployed as a single-file
+ * bundle (`agent.mjs`) must start too, and a suffix list would silently grow one entry per
+ * deployment shape until one of them was forgotten.
+ */
+function invokedAsProgram(): boolean {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    return realpathSync(invoked) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    // A vanished or unreadable path is not this module being run.
+    return false;
+  }
+}
+
+if (invokedAsProgram()) {
+  main().catch((err: unknown) => {
+    process.stderr.write(
+      `node agent: stopped: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exit(1);
+  });
 }

@@ -42,12 +42,19 @@ const ok = (stdout: string): os.CommandResult => ({
 });
 
 beforeEach(() => {
+  let statCalls = 0;
   vi.mocked(os.readProcFile).mockImplementation(async (file) => {
     switch (file) {
       case '/proc/loadavg':
         return ok('0.50 0.40 0.30 1/200 12345\n');
       case '/proc/meminfo':
         return ok('MemTotal:       16000000 kB\nMemFree: 1000 kB\nMemAvailable:    8000000 kB\n');
+      case '/proc/stat':
+        // Two samples 250 ms apart: 1000 → 1200 total ticks, 800 → 900 idle ticks, i.e. 50% busy.
+        statCalls += 1;
+        return statCalls === 1
+          ? ok('cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\n')
+          : ok('cpu  150 0 150 900 0 0 0 0 0 0\ncpu0 75 0 75 450 0 0 0 0 0 0\n');
       case '/proc/uptime':
         return ok('12345.67 98765.43\n');
     }
@@ -99,10 +106,21 @@ describe('readMetrics parsing (§21.5)', () => {
     const metrics = await readMetrics();
     expect(metrics.cpuCount).toBe(8);
     expect(metrics.loadAvg).toEqual([0.5, 0.4, 0.3]);
+    expect(metrics.cpuUsedPercent).toBe(50);
     expect(metrics.memoryTotalBytes).toBe(16_000_000 * 1024);
     expect(metrics.memoryAvailableBytes).toBe(8_000_000 * 1024);
     expect(metrics.uptimeSeconds).toBeCloseTo(12345.67);
     expect(metrics.diskUsedPercent).toBe(40);
+    expect(metrics.diskTotalBytes).toBe(100_000 * 1024);
+    expect(metrics.diskAvailableBytes).toBe(60_000 * 1024);
+  });
+
+  it('returns null cpu usage when the two /proc/stat samples do not advance', async () => {
+    vi.mocked(os.readProcFile).mockImplementation(async (file) =>
+      file === '/proc/stat' ? ok('cpu  100 0 100 800 0 0 0 0 0 0\n') : ok(''),
+    );
+    const metrics = await readMetrics();
+    expect(metrics.cpuUsedPercent).toBeNull();
   });
 
   it('survives a missing MemAvailable by reporting zero', async () => {
@@ -358,6 +376,10 @@ describe('heartbeat contents (§21.4)', () => {
     const summary = JSON.stringify(heartbeat.summary);
     expect(summary).not.toMatch(/nginx|error|password/i);
     expect(heartbeat.summary.memoryUsedBytes).toBeGreaterThan(0);
+    expect(heartbeat.summary.memoryTotalBytes).toBeGreaterThan(heartbeat.summary.memoryUsedBytes);
+    expect(heartbeat.summary.diskTotalBytes).toBeGreaterThan(0);
+    expect(heartbeat.summary.diskAvailableBytes).toBeGreaterThan(0);
+    expect(heartbeat.summary.cpuPercent).toBe(50);
   });
 });
 

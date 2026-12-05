@@ -19,6 +19,8 @@ export {
   type PresenceSession,
 } from './presence.js';
 
+export { enterRegionForTask, type EnterRegionForTaskInput } from './entry.js';
+
 export { beginDrain, cancelDrain, completeDrain, drainStatus, type DrainReport } from './drain.js';
 
 export {

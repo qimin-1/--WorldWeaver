@@ -29,3 +29,5 @@ export {
   type ReconnectInput,
   type ReconnectResult,
 } from './reconnect.js';
+
+export { latestNodeMetrics, type NodeMetrics } from './metrics.js';

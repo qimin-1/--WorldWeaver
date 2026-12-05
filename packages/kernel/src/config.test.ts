@@ -42,6 +42,63 @@ function prodEnv(): Record<string, string> {
   };
 }
 
+/** A model provider in four fields, with a synthetic credential assembled like the others. */
+function modelEnv(): Record<string, string> {
+  return {
+    WH_MODEL_PROVIDER_SLUG: 'synthetic-provider',
+    WH_MODEL_BASE_URL: 'https://model.example.invalid/v1',
+    WH_MODEL_API_KEY: ['synthetic', 'model', 'token'].join('-'),
+    WH_MODEL_NAME: 'synthetic-model',
+  };
+}
+
+describe('loadConfig — agent runtime', () => {
+  it('is off by default: a deployment turns it on deliberately, because it spends on the model', () => {
+    const agents = loadConfig(baseEnv()).agents;
+    expect(agents).toEqual({
+      enabled: false,
+      pollMs: 2_000,
+      maxSteps: 12,
+      maxOutputTokens: 2_048,
+      stepTimeoutMs: 120_000,
+      maxConcurrentTurns: 2,
+      judgeEnabled: true,
+    });
+  });
+
+  it('enables without a provider in the environment: one connected through the console serves too', () => {
+    // The connection panel keeps a provider in the database and its key in the vault. Demanding
+    // the WH_MODEL_* fields here refused to start a deployment that had a working provider.
+    const config = loadConfig({ ...prodEnv(), WH_AGENTS_ENABLED: 'true' });
+    expect(config.agents.enabled).toBe(true);
+  });
+
+  it('loads the settings when enabled with a provider, and shows them in the startup summary', () => {
+    const config = loadConfig({
+      ...baseEnv(),
+      ...modelEnv(),
+      WH_AGENTS_ENABLED: '1',
+      WH_AGENTS_MAX_STEPS: '8',
+      WH_AGENTS_MAX_CONCURRENT_TURNS: '3',
+      WH_AGENTS_JUDGE_ENABLED: 'false',
+    });
+    expect(config.agents).toMatchObject({
+      enabled: true,
+      maxSteps: 8,
+      maxConcurrentTurns: 3,
+      judgeEnabled: false,
+    });
+    const summary = describeConfig(config) as { agents: { enabled: boolean } };
+    expect(summary.agents.enabled).toBe(true);
+  });
+
+  it('refuses a step limit of zero, which could never take a step', () => {
+    expect(() => loadConfig({ ...baseEnv(), ...modelEnv(), WH_AGENTS_MAX_STEPS: '0' })).toThrow(
+      ConfigError,
+    );
+  });
+});
+
 describe('loadConfig — happy path', () => {
   it('loads a minimal development environment with documented defaults', () => {
     const config = loadConfig(baseEnv());

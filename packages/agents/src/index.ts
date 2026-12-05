@@ -7,6 +7,7 @@ export {
   AGENT_STATUSES,
   canTransition,
   assertTransition,
+  transitionPath,
   validateDefinition,
   INBOX_KINDS,
   classifyInboxMessage,
@@ -78,6 +79,36 @@ export {
   type TurnInput,
   type TurnOutcome,
 } from './activity.js';
+
+export {
+  runAgentTurn,
+  runTool,
+  DEFAULT_TURN_LIMITS,
+  type RuntimeDeps,
+  type StepEvent,
+  type StopReason,
+  type ToolCallRecord,
+  type ToolKit,
+  type ToolRunResult,
+  type TurnInputSource,
+  type TurnLimits,
+  type TurnResult,
+  type TurnStatus,
+} from './runtime.js';
+
+export {
+  roleGuidance,
+  regionsYouMayEnterNote,
+  conversationNote,
+  BASE_TOOL_ENTER_REGION,
+  BASE_TOOL_LEAVE_REGION,
+  BASE_TOOL_CREATE_TASK,
+  BASE_TOOL_LIST_TASKS,
+  BASE_TOOL_NAMES,
+  type RoleGuidance,
+  type RegionEntry,
+  type CapabilityEntry,
+} from './guidance.js';
 
 export {
   detectCrashedAgents,

@@ -80,7 +80,8 @@ export interface AssembleInput {
     readonly persona: string;
     readonly output_requirements: string;
   };
-  readonly task: {
+  /** Absent for a conversation turn: an agent answering chat holds no task (§8.5). */
+  readonly task?: {
     readonly task_id: string;
     readonly title: string;
     readonly goal: string;
@@ -88,7 +89,8 @@ export interface AssembleInput {
     readonly current_step: string | null;
     readonly attempt_id: string;
   };
-  readonly region: {
+  /** Absent while the agent is outside every region; a presence session is what puts it in one (§10.3). */
+  readonly region?: {
     readonly region_id: string;
     readonly display_name: string;
     readonly notes: string;
@@ -100,6 +102,12 @@ export interface AssembleInput {
   readonly knowledge?: readonly KnowledgeCandidate[];
   readonly artifacts?: readonly ArtifactCandidate[];
   readonly approvals?: readonly PendingApproval[];
+  /**
+   * One extra system section, placed just before the output requirements. The runtime uses it for
+   * facts that change from turn to turn — the regions a task may enter, the base tools' rules —
+   * so the fixed part of the prompt stays byte-identical between runs.
+   */
+  readonly notes?: string;
   /** The user's latest instruction, already classified (§8.5). */
   readonly user_message?: { readonly kind: string; readonly body: string };
   /** Recent conversation, oldest first. Bounded by `limits.maxHistoryMessages`. */
@@ -137,8 +145,9 @@ export const DEFAULT_CONTEXT_LIMITS: ContextLimits = {
 /** Version references for everything that went into the context (§8.6). */
 export interface ContextProvenance {
   readonly definition_version: number;
-  readonly task_id: string;
-  readonly attempt_id: string;
+  /** `null` for a conversation turn, which is bound to no task. */
+  readonly task_id: string | null;
+  readonly attempt_id: string | null;
   readonly memory_refs: readonly { memory_id: string; version: number }[];
   readonly observation_refs: readonly string[];
   readonly knowledge_refs: readonly { knowledge_id: string; version: number }[];
@@ -214,27 +223,31 @@ export function assembleContext(input: AssembleInput): AssembledContext {
     ].join('\n'),
   );
 
-  sections.push(
-    [
-      '## Current task',
-      `Task: ${input.task.title} (${input.task.task_id}, attempt ${input.task.attempt_id})`,
-      `Goal: ${input.task.goal}`,
-      input.task.current_step === null ? '' : `Current step: ${input.task.current_step}`,
-      '',
-      'Completion criteria:',
-      ...input.task.completion_criteria.map((criterion) => `- ${criterion}`),
-    ]
-      .filter((line) => line.length > 0)
-      .join('\n'),
-  );
+  if (input.task !== undefined) {
+    sections.push(
+      [
+        '## Current task',
+        `Task: ${input.task.title} (${input.task.task_id}, attempt ${input.task.attempt_id})`,
+        `Goal: ${input.task.goal}`,
+        input.task.current_step === null ? '' : `Current step: ${input.task.current_step}`,
+        '',
+        'Completion criteria:',
+        ...input.task.completion_criteria.map((criterion) => `- ${criterion}`),
+      ]
+        .filter((line) => line.length > 0)
+        .join('\n'),
+    );
+  }
 
-  sections.push(
-    [
-      `## Region`,
-      `${input.region.display_name} (${input.region.region_id})`,
-      input.region.notes,
-    ].join('\n'),
-  );
+  if (input.region !== undefined) {
+    sections.push(
+      [
+        `## Region`,
+        `${input.region.display_name} (${input.region.region_id})`,
+        input.region.notes,
+      ].join('\n'),
+    );
+  }
 
   if (observations.length > 0) {
     sections.push(
@@ -299,6 +312,10 @@ export function assembleContext(input: AssembleInput): AssembledContext {
     );
   }
 
+  if (input.notes !== undefined && input.notes.trim().length > 0) {
+    sections.push(input.notes);
+  }
+
   sections.push(`## Output requirements\n${input.role.output_requirements}`);
 
   const systemContent = sections.join('\n\n');
@@ -332,8 +349,8 @@ export function assembleContext(input: AssembleInput): AssembledContext {
     estimatedCharacters,
     provenance: {
       definition_version: input.role.definition_version,
-      task_id: input.task.task_id,
-      attempt_id: input.task.attempt_id,
+      task_id: input.task?.task_id ?? null,
+      attempt_id: input.task?.attempt_id ?? null,
       memory_refs: usableMemories.map((m) => ({ memory_id: m.memory_id, version: m.version })),
       observation_refs: observations.map((o) => o.observation_id),
       knowledge_refs: knowledge.map((k) => ({ knowledge_id: k.knowledge_id, version: k.version })),

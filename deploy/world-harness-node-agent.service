@@ -1,0 +1,28 @@
+[Unit]
+Description=World Harness (织界) node agent for this machine
+After=network-online.target world-harness.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# An unprivileged user that exists only for the lifetime of the service: the agent needs no
+# name, no home and no file of its own, and cannot read the system journal or other users' files.
+DynamicUser=yes
+WorkingDirectory=/srv/world-harness/app/apps/node-agent
+EnvironmentFile=/etc/world-harness-node.env
+ExecStart=/usr/local/bin/node dist/main.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

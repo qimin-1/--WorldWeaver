@@ -105,6 +105,36 @@ export function assertTransition(from: AgentStatus, to: AgentStatus): void {
   }
 }
 
+/**
+ * The legal route from one status to another, `from` excluded and `to` included.
+ *
+ * The machine lists neighbours, not destinations, and several are two hops apart (`reasoning`
+ * reaches `executing` only through `waiting_tool`). A caller that must land on a status walks the
+ * route one transition at a time; writing the row directly instead is how an instance ends up in
+ * a status the machine says it cannot reach. Empty when the two are equal or no route exists.
+ */
+export function transitionPath(from: AgentStatus, to: AgentStatus): readonly AgentStatus[] {
+  if (from === to) return [];
+  const previous = new Map<AgentStatus, AgentStatus>([[from, from]]);
+  const queue: AgentStatus[] = [from];
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head]!;
+    for (const next of TRANSITIONS[current]) {
+      if (previous.has(next)) continue;
+      previous.set(next, current);
+      if (next === to) {
+        const path: AgentStatus[] = [];
+        for (let node = to; node !== from; node = previous.get(node) ?? from) {
+          path.unshift(node);
+        }
+        return path;
+      }
+      queue.push(next);
+    }
+  }
+  return [];
+}
+
 /** The definition payload, matching the §37.1 JSON Schema fields. */
 export interface AgentDefinitionPayload {
   readonly display_name: string;
