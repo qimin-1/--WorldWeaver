@@ -83,9 +83,11 @@ export function startAgentRuntimeForServer(wiring: AgentRuntimeWiring): AgentRun
       },
       maxSessionTtlSeconds: config.sessions.maxTtlSeconds,
       historyMessages: HISTORY_MESSAGES,
+      defaultTaskBudgetMinor: config.models.defaultTaskBudgetMinor,
     }),
     ports: createGatewayPorts({ db, pool, validateArgs: centreArgumentValidator() }),
-    executors: (tenantId) => centreExecutors(db, tenantId),
+    executors: (tenantId, agentInstanceId) =>
+      centreExecutors(db, tenantId, pool, `agent:${agentInstanceId}`),
     limits,
     judge: agents.judgeEnabled,
     ...(wiring.log === undefined ? {} : { log: wiring.log }),

@@ -68,6 +68,14 @@ export {
 } from './alerts.js';
 
 export {
+  INSPECTOR_CAPABILITIES,
+  INSPECTOR_REGION_SLUG,
+  raiseInspectorTasksForAlerts,
+  type ProactiveOptions,
+  type ProactiveReport,
+} from './proactive.js';
+
+export {
   DATA_EXPORT_FORMAT,
   collectDataInventory,
   exportTenantData,

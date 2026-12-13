@@ -428,3 +428,100 @@ describe('runAgentTurn', () => {
     expect(system).toContain('## Output requirements');
   });
 });
+
+/**
+ * The budget a turn spends against (§9.6, §9.3).
+ *
+ * A ceiling fixed when the turn started would let a long turn spend past it, because another
+ * worker, or this turn's own earlier steps, may have drawn the persisted amount down meanwhile.
+ * So the loop asks again before every call, and what it asks is the only number the gateway sees.
+ */
+describe('runAgentTurn budget', () => {
+  /** A gateway that records the budget of every call instead of trusting the provider's. */
+  function budgetGateway(provider: FakeProvider): {
+    gateway: Pick<ModelGateway, 'call'>;
+    budgets: (number | null)[];
+  } {
+    const budgets: (number | null)[] = [];
+    return {
+      budgets,
+      gateway: {
+        call: async (options: GatewayCallOptions) => {
+          budgets.push(options.budget.remainingMinor);
+          const result = await provider.generate(options.request, new AbortController().signal);
+          return { ...result, providerSlug: 'fake', costMinor: null, routeCostRank: 1 };
+        },
+      },
+    };
+  }
+
+  it('re-reads the remaining budget before every model call', async () => {
+    const provider = new FakeProvider().script(
+      { kind: 'tool_call', calls: [READ_METRICS], content: '读取。' },
+      { kind: 'text', content: '负载正常。' },
+    );
+    const kit = new RecordingKit([METRICS_TOOL], () => okResult);
+    const { gateway, budgets } = budgetGateway(provider);
+    // A store whose answer changes between the two steps, as a concurrent worker would make it.
+    const answers = [500, 120];
+    let asked = 0;
+
+    const result = await runAgentTurn(
+      {
+        gateway,
+        toolkit: kit,
+        limits: { maxSteps: 6, maxOutputTokens: 512, stepTimeoutMs: 5_000 },
+        model: 'fake-small',
+        tracePrefix: 'attempt-1',
+        remainingMinor: 999,
+        remainingBudget: async () => answers[asked++] ?? null,
+      },
+      input(),
+    );
+
+    expect(result.status).toBe('completed');
+    expect(result.steps).toBe(2);
+    expect(asked).toBe(2);
+    // The stale value from the start of the turn is never the one the gateway is given.
+    expect(budgets).toEqual([500, 120]);
+  });
+
+  it('falls back to the ceiling the turn started with when no live reading is offered', async () => {
+    const provider = new FakeProvider().script({ kind: 'text', content: '负载正常。' });
+    const { gateway, budgets } = budgetGateway(provider);
+
+    await runAgentTurn(
+      {
+        gateway,
+        toolkit: new RecordingKit([], () => okResult),
+        limits: { maxSteps: 6, maxOutputTokens: 512, stepTimeoutMs: 5_000 },
+        model: 'fake-small',
+        tracePrefix: 'attempt-1',
+        remainingMinor: 42,
+      },
+      input(),
+    );
+
+    expect(budgets).toEqual([42]);
+  });
+
+  it('sends an unlimited budget as null, not as zero', async () => {
+    const provider = new FakeProvider().script({ kind: 'text', content: '负载正常。' });
+    const { gateway, budgets } = budgetGateway(provider);
+
+    await runAgentTurn(
+      {
+        gateway,
+        toolkit: new RecordingKit([], () => okResult),
+        limits: { maxSteps: 6, maxOutputTokens: 512, stepTimeoutMs: 5_000 },
+        model: 'fake-small',
+        tracePrefix: 'attempt-1',
+        remainingMinor: null,
+        remainingBudget: async () => null,
+      },
+      input(),
+    );
+
+    expect(budgets).toEqual([null]);
+  });
+});

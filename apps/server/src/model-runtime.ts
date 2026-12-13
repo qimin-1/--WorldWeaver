@@ -30,6 +30,9 @@ export interface ResolvedModel {
   readonly providerId: string;
   /** Highest sensitivity this route may carry (§9.2). */
   readonly maxSensitivity: Sensitivity;
+  /** The model's window as the provider declared it; `null` when unknown. */
+  readonly maxContextTokens: number | null;
+  readonly maxOutputTokens: number | null;
 }
 
 /** One row of the model usage ledger (§9.4). */
@@ -98,8 +101,12 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
                       toolCalls: true,
                       structuredOutput: true,
                       vision: false,
-                      maxContextTokens: 128_000,
-                      maxOutputTokens: 4096,
+                      // Not invented: this path takes its model from environment settings that do
+                      // not state a window, and a made-up 128k/4096 was exactly what capped a
+                      // larger model. `null` means "unknown", and the prompt budget then keeps its
+                      // own documented default instead of a number nobody declared.
+                      maxContextTokens: null,
+                      maxOutputTokens: null,
                     },
                     pricePer1kInput: null,
                     pricePer1kOutput: null,
@@ -181,7 +188,12 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
     providerSlug: string,
     model: string,
     maxSensitivity: Sensitivity,
-  ): Promise<{ gateway: ModelGateway; providerId: string }> {
+  ): Promise<{
+    gateway: ModelGateway;
+    providerId: string;
+    maxContextTokens: number | null;
+    maxOutputTokens: number | null;
+  }> {
     const [row] = await this.db
       .select()
       .from(tables.modelProviders)
@@ -201,8 +213,21 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
     if (!row.enabled) {
       throw new ProtocolError('PROVIDER_UNHEALTHY', `model provider ${providerSlug} is disabled`);
     }
+    // Read before the environment branch: the window is a property of the row, and both branches
+    // need it, so the route can size the prompt instead of guessing.
+    const declared = (row.capabilities ?? {}) as Record<string, unknown>;
+    const windowOf = (value: unknown): number | null =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+    const rowContextTokens = windowOf(declared['maxContextTokens']);
+    const rowOutputTokens = windowOf(declared['maxOutputTokens']);
+
     if (row.credentialRef?.startsWith('secret:environment/') && this.gateway !== null) {
-      return { gateway: this.gateway, providerId: row.id };
+      return {
+        gateway: this.gateway,
+        providerId: row.id,
+        maxContextTokens: rowContextTokens,
+        maxOutputTokens: rowOutputTokens,
+      };
     }
 
     const credential = await resolveModelCredential(
@@ -212,13 +237,18 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       row,
       this.providerConfig,
     );
-    const capabilities = (row.capabilities ?? {}) as Record<string, unknown>;
-    const maxContextTokens =
-      typeof capabilities['maxContextTokens'] === 'number'
-        ? capabilities['maxContextTokens']
-        : 128_000;
-    const maxOutputTokens =
-      typeof capabilities['maxOutputTokens'] === 'number' ? capabilities['maxOutputTokens'] : 4096;
+    // The provider's own numbers. The old fallbacks (128k / 4096) were invented here, not read
+    // from anywhere, and they silently capped a model that declares a far larger window; an
+    // undeclared window is now `null` and the caller keeps its own default instead.
+    const maxContextTokens = rowContextTokens;
+    const maxOutputTokens = rowOutputTokens;
+    const capabilities = declared;
+    // A price the operator stated is the only source of a real cost: without it the gateway
+    // reports `null`, the ledger marks the row `unknown`, and the task budget cannot gate.
+    const priceOf = (value: unknown): number | null =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    const pricePer1kInput = priceOf(capabilities['pricePer1kInput']);
+    const pricePer1kOutput = priceOf(capabilities['pricePer1kOutput']);
     const provider = new OpenAiCompatProvider({
       slug: row.slug,
       baseUrl: credential.baseUrl,
@@ -233,8 +263,8 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
           maxContextTokens,
           maxOutputTokens,
         },
-        pricePer1kInput: null,
-        pricePer1kOutput: null,
+        pricePer1kInput,
+        pricePer1kOutput,
         supportsJsonMode: true,
       },
     });
@@ -252,7 +282,12 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       ],
       allowExternalSensitiveData: this.allowExternalSensitiveData,
     });
-    return { gateway, providerId: row.id };
+    return {
+      gateway,
+      providerId: row.id,
+      maxContextTokens,
+      maxOutputTokens,
+    };
   }
 
   async resolveModel(input: { tenantId: string; agentInstanceId: string }): Promise<ResolvedModel> {
@@ -273,6 +308,8 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
       providerSlug: selected.providerSlug,
       providerId: route.providerId,
       maxSensitivity,
+      maxContextTokens: route.maxContextTokens,
+      maxOutputTokens: route.maxOutputTokens,
     };
   }
 

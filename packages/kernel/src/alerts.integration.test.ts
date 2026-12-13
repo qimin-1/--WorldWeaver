@@ -82,6 +82,35 @@ describe.skipIf(!hasTestDatabase)('operational alerts (§33.3)', () => {
     expect(await countOpenAlerts(db, tenantId)).toBe(1);
   });
 
+  it('treats a change in the reported count as the same condition', async () => {
+    const first = await withTransaction(pool, async (_tx, client) =>
+      raiseAlert(createTx(client), {
+        tenantId,
+        severity: 'warning',
+        category: 'daily_check.outbox_backlog',
+        summary: 'unpublished outbox rows (1)',
+        evidenceRef: 'check:outbox_backlog',
+      }),
+    );
+    expect(first.created).toBe(true);
+
+    // Production had exactly this: the backlog moved from 1 to 9, the summary changed, and the
+    // dedupe compared summaries — so the same condition became a second open alert, and each
+    // alert became its own inspector task.
+    const second = await withTransaction(pool, async (_tx, client) =>
+      raiseAlert(createTx(client), {
+        tenantId,
+        severity: 'warning',
+        category: 'daily_check.outbox_backlog',
+        summary: 'unpublished outbox rows (9)',
+        evidenceRef: 'check:outbox_backlog',
+      }),
+    );
+    expect(second.created).toBe(false);
+    expect(second.alert.alert_id).toBe(first.alert.alert_id);
+    expect(await countOpenAlerts(db, tenantId)).toBe(1);
+  });
+
   it('refuses an agent acknowledgement and accepts a user acknowledgement', async () => {
     const raised = await withTransaction(pool, async (_tx, client) =>
       raiseAlert(createTx(client), {

@@ -21,6 +21,7 @@ import {
   type ApprovalDetail,
   type CapabilityRow,
   type CrashedAgent,
+  type CreateScheduleInput,
   type DataInventory,
   type HealthView,
   type LayoutPoint,
@@ -29,12 +30,15 @@ import {
   type RegionCapacity,
   type RegionDrain,
   type RegionTemplate,
+  type ScheduleDetail,
+  type ScheduleView,
   type SecretView,
   type SessionUser,
   type StopState,
   type SystemMetrics,
   type TaskDetail,
   type TaskRow,
+  type WaitingView,
   type WindowMetrics,
   type WorldLayoutResponse,
   type WorldView,
@@ -43,7 +47,15 @@ import { newestReply } from './replies';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 export type Section =
-  'world' | 'agents' | 'tasks' | 'approvals' | 'regions' | 'models' | 'governance' | 'system';
+  | 'world'
+  | 'agents'
+  | 'tasks'
+  | 'schedules'
+  | 'approvals'
+  | 'regions'
+  | 'models'
+  | 'governance'
+  | 'system';
 
 interface State {
   user: SessionUser | null;
@@ -89,6 +101,10 @@ interface State {
   agentRows: AgentRow[];
   definitions: AgentDefinitionRow[];
   taskRows: TaskRow[];
+  scheduleRows: ScheduleView[];
+  scheduleDetail: ScheduleDetail | null;
+  scheduleDetailId: string | null;
+  waiting: WaitingView | null;
   inventory: DataInventory | null;
 
   toast: { id: number; tone: 'ok' | 'bad' | 'info'; text: string } | null;
@@ -132,6 +148,10 @@ const state = reactive<State>({
   agentRows: [],
   definitions: [],
   taskRows: [],
+  scheduleRows: [],
+  scheduleDetail: null,
+  scheduleDetailId: null,
+  waiting: null,
   inventory: null,
 
   toast: null,
@@ -414,6 +434,17 @@ export const store = {
           (v) => (state.secrets = v.secrets),
         ),
       ]);
+    } else if (section === 'schedules') {
+      await soft(
+        () => api.schedules(),
+        (v) => (state.scheduleRows = v.schedules),
+      );
+      if (state.scheduleDetailId !== null) await this.selectSchedule(state.scheduleDetailId);
+    } else if (section === 'tasks') {
+      await soft(
+        () => api.waiting(),
+        (v) => (state.waiting = v),
+      );
     } else if (section === 'governance') {
       await Promise.all([
         soft(
@@ -456,6 +487,10 @@ export const store = {
     state.selectedRegionId = null;
     state.selectedAgentId = null;
     state.selectedTaskId = null;
+    if (section !== 'schedules') {
+      state.scheduleDetail = null;
+      state.scheduleDetailId = null;
+    }
     void this.loadSection(section);
   },
 
@@ -566,6 +601,56 @@ export const store = {
     state.selectedTaskId = null;
   },
 
+  /* ---------------------------------------------------------------- schedules */
+
+  async selectSchedule(scheduleId: string | null): Promise<void> {
+    state.scheduleDetailId = scheduleId;
+    if (scheduleId === null) {
+      state.scheduleDetail = null;
+      return;
+    }
+    await soft(
+      () => api.schedule(scheduleId),
+      (v) => {
+        state.scheduleDetail = v;
+        state.scheduleDetailId = scheduleId;
+      },
+    );
+  },
+
+  async createSchedule(input: CreateScheduleInput): Promise<boolean> {
+    try {
+      const result = await api.createSchedule(input);
+      notify('ok', `定时「${result.schedule.title}」已创建`);
+      await this.loadSection('schedules');
+      await this.selectSchedule(result.schedule.schedule_id);
+      return true;
+    } catch (err) {
+      notify('bad', message(err, '创建失败'));
+      return false;
+    }
+  },
+
+  async pauseSchedule(id: string, reason: string): Promise<void> {
+    try {
+      await api.pauseSchedule(id, reason);
+      notify('ok', '已暂停');
+      await this.loadSection('schedules');
+    } catch (err) {
+      notify('bad', message(err, '暂停失败'));
+    }
+  },
+
+  async resumeSchedule(id: string): Promise<void> {
+    try {
+      await api.resumeSchedule(id);
+      notify('ok', '已恢复');
+      await this.loadSection('schedules');
+    } catch (err) {
+      notify('bad', message(err, '恢复失败'));
+    }
+  },
+
   async sendMessage(agentId: string, text: string): Promise<void> {
     try {
       // The newest reply before sending, so the one that follows can be told apart from history.
@@ -654,6 +739,27 @@ export const store = {
     }
   },
 
+  /**
+   * Put a stopped task back in the queue.
+   *
+   * The server decides which of the two things happens: an in-flight attempt that failed
+   * transiently moves to `retry_wait` and keeps its history, while a blocked or terminal task
+   * yields a new task built from the same spec. The old row is never rewritten, so on a rerun the
+   * detail panel stays on the task the operator was looking at and the new one shows up in the
+   * list. `result_unknown` is refused by both: an external side effect may already have happened,
+   * and reconciliation is the only legal next step (§6.5).
+   */
+  async retryTask(id: string, reason: string): Promise<void> {
+    try {
+      const outcome = await api.retryTask(id, reason);
+      notify('ok', outcome.rerun_task_id === null ? '已重新排队' : '已新建重跑任务');
+      await this.selectTask(id);
+      await this.refresh();
+    } catch (err) {
+      notify('bad', message(err, '重试失败'));
+    }
+  },
+
   async decide(id: string, decision: 'approve' | 'reject', proposalHash: string): Promise<void> {
     try {
       await api.decide(id, decision, proposalHash);
@@ -735,6 +841,26 @@ export const store = {
       await this.loadSection('models');
     } catch (err) {
       notify('bad', message(err, '停用失败'));
+    }
+  },
+
+  /**
+   * Point a routing profile at another model the same provider serves.
+   *
+   * The provider records every model it fronts, but a profile has one primary route; this is the
+   * only way to move that route, and the server refuses a model the provider does not declare.
+   */
+  async switchProfileModel(
+    profileSlug: string,
+    providerSlug: string,
+    model: string,
+  ): Promise<void> {
+    try {
+      await api.switchProfileModel(profileSlug, providerSlug, model);
+      notify('ok', `${profileSlug} → ${model}`);
+      await this.loadSection('models');
+    } catch (err) {
+      notify('bad', message(err, '切换模型失败'));
     }
   },
 

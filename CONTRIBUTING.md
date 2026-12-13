@@ -7,11 +7,11 @@ change that silently invalidates a matrix row is a regression.
 
 ## Prerequisites
 
-| Item | Version | Notes |
-|---|---|---|
-| Node.js | 24.19.0 or newer | pinned in `.node-version`; `engines.node` requires `>=24.19.0` |
-| pnpm | 11.7.0 | declared as `packageManager`; `corepack enable` then `pnpm -v` |
-| PostgreSQL | 18.6 | 16+ probably works but is untested |
+| Item       | Version          | Notes                                                          |
+| ---------- | ---------------- | -------------------------------------------------------------- |
+| Node.js    | 24.19.0 or newer | pinned in `.node-version`; `engines.node` requires `>=24.19.0` |
+| pnpm       | 11.7.0           | declared as `packageManager`; `corepack enable` then `pnpm -v` |
+| PostgreSQL | 18.6             | 16+ probably works but is untested                             |
 
 You do **not** need a populated database to run the unit tests — they use fakes
 from `packages/testing`. A real database is only needed for the migration gate

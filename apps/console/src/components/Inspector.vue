@@ -12,16 +12,29 @@ import {
   Pause,
   Play,
   Ban,
+  RotateCcw,
   Cpu,
   Smartphone,
   Boxes,
   Clock,
   ArrowUpRight,
-  MessageSquare,
 } from 'lucide-vue-next';
 
 import { store } from '../store';
-import { ago, capabilityPhrase, dateTime, duration, label, money, shortId } from '../labels';
+import type { VerificationCheckView } from '../api';
+import {
+  ago,
+  capabilityPhrase,
+  dateTime,
+  duration,
+  label,
+  money,
+  shortId,
+  verdictOf,
+  verdictText,
+  verdictTone,
+} from '../labels';
+import ChatThread from './ChatThread.vue';
 
 const s = store.state;
 const draft = ref('');
@@ -55,23 +68,17 @@ const agentTask = computed(() => {
   return store.taskById.value.get(id) ?? null;
 });
 
-const agentName = (id: string | undefined): string => {
-  if (id === undefined) return '—';
-  const found = store.agentById.value.get(id);
-  return found?.display_name ?? shortId(id);
-};
-
 function kindIcon(kind: string): unknown {
   return kind === 'device' ? Smartphone : kind === 'virtual' ? Boxes : Cpu;
 }
 
 async function send(): Promise<void> {
   const id = s.selectedAgentId;
-  const text = draft.value.trim();
-  if (id === null || text.length === 0 || sending.value) return;
+  const body = draft.value.trim();
+  if (id === null || body.length === 0 || sending.value) return;
   sending.value = true;
   draft.value = '';
-  await store.sendMessage(id, text);
+  await store.sendMessage(id, body);
   sending.value = false;
 }
 
@@ -89,6 +96,63 @@ const timeline = computed(() => {
     (a, b) => new Date(a.occurred_at).getTime() - new Date(b.occurred_at).getTime(),
   );
 });
+
+/**
+ * The individual checks the verifier recorded (§13.2).
+ *
+ * Shown one by one rather than as a single pass/fail: "failed" without the reason is the one
+ * answer an operator cannot act on, and the reason lives in the check rows.
+ */
+const checks = computed<VerificationCheckView[]>(() => {
+  const raw = s.taskDetail?.verification?.checks;
+  if (!Array.isArray(raw)) return [];
+  return (raw as VerificationCheckView[]).filter(
+    (check) => typeof check?.name === 'string' && typeof check?.passed === 'boolean',
+  );
+});
+
+/**
+ * The independent judge's own words, when a judge ran.
+ *
+ * The verdict mapping lives in `labels.ts` so it is covered by a test: the judge answers with the
+ * strings `pass` / `fail`, and reading those as booleans made every task show 否.
+ */
+const judge = computed(() => {
+  const result = s.taskDetail?.task.result;
+  if (result === null || result === undefined) return null;
+  const value = (result as { judge?: unknown }).judge;
+  if (value === null || typeof value !== 'object') return null;
+  const record = value as { grounded?: unknown; criteria?: unknown; reason?: unknown };
+  return {
+    grounded: verdictOf(record.grounded),
+    criteria: verdictOf(record.criteria),
+    reason: typeof record.reason === 'string' ? record.reason : null,
+  };
+});
+
+/**
+ * A task that can be put back in the queue, and how.
+ *
+ * The state machine decides, not this file: `running` and `waiting_tool` can move to `retry_wait`
+ * and keep their attempt history; everything else that has stopped needs a new task built from the
+ * same spec. `result_unknown` is excluded in both cases — an external side effect may already have
+ * happened, so reconciliation is the only legal next step (§6.5).
+ */
+const requeue = computed<'retry' | 'rerun' | null>(() => {
+  const status = task.value?.status ?? '';
+  if (status === 'running' || status === 'waiting_tool') return 'retry';
+  if (['failed', 'blocked', 'cancelled'].includes(status)) return 'rerun';
+  return null;
+});
+
+/**
+ * Why the server would refuse a rerun, when it says so.
+ *
+ * A stopped task with no recorded completion criterion cannot be rebuilt into a valid one, and
+ * `result_unknown` needs reconciliation. The server states both on the detail view so this panel
+ * shows the reason instead of a button that answers 400.
+ */
+const rerunBlocked = computed(() => s.taskDetail?.task.rerun_blocked_reason ?? null);
 </script>
 
 <template>
@@ -253,6 +317,16 @@ const timeline = computed(() => {
           </div>
 
           <section class="block">
+            <h3 class="eyebrow">对话</h3>
+            <ChatThread
+              :messages="s.agentDetail?.messages ?? []"
+              :agent-name="agent.display_name"
+              :user-id="s.user?.id ?? null"
+              :conversation-key="agent.agent_instance_id"
+            />
+          </section>
+
+          <section class="block">
             <h3 class="eyebrow">状态</h3>
             <dl class="kv">
               <dt>当前步骤</dt>
@@ -313,40 +387,25 @@ const timeline = computed(() => {
               </button>
             </div>
           </section>
-
-          <section class="block">
-            <h3 class="eyebrow"><MessageSquare :size="11" /> 消息</h3>
-            <ul v-if="(s.agentDetail?.messages.length ?? 0) > 0" class="msgs">
-              <li v-for="msg in s.agentDetail?.messages.slice(-8)" :key="msg.id" class="msg">
-                <div class="msg__meta">
-                  <span class="chip chip-sm">{{ msg.kind }}</span>
-                  <span>{{ agentName(msg.body.from) }}</span>
-                  <span class="msg__time mono">{{ dateTime(msg.created_at) }}</span>
-                </div>
-                <p class="msg__text">{{ msg.body.text ?? '—' }}</p>
-              </li>
-            </ul>
-            <p v-else class="prose prose--dim">暂无消息</p>
-
-            <form class="composer" @submit.prevent="send">
-              <input
-                v-model="draft"
-                class="input"
-                placeholder="向该智能体发消息"
-                :disabled="sending"
-                aria-label="消息内容"
-              />
-              <button
-                class="btn btn-primary btn-icon"
-                type="submit"
-                :disabled="draft.trim().length === 0 || sending"
-                aria-label="发送"
-              >
-                <Send :size="14" />
-              </button>
-            </form>
-          </section>
         </div>
+
+        <form class="dock__composer" @submit.prevent="send">
+          <input
+            v-model="draft"
+            class="input"
+            :placeholder="'发给' + agent.display_name"
+            :disabled="sending"
+            aria-label="消息内容"
+          />
+          <button
+            class="btn btn-primary btn-icon"
+            type="submit"
+            :disabled="draft.trim().length === 0 || sending"
+            aria-label="发送"
+          >
+            <Send :size="14" />
+          </button>
+        </form>
       </template>
 
       <!-- ───────────────────────────── task ───────────────────────────── -->
@@ -430,6 +489,51 @@ const timeline = computed(() => {
             </ul>
           </section>
 
+          <!-- The verdict and its reasons. Before this block the panel said "failed" and nothing
+               else, so the one thing §13.2 exists to make visible was only in the database. -->
+          <section v-if="s.taskDetail?.verification" class="block">
+            <h3 class="eyebrow">独立校验</h3>
+            <div class="chips">
+              <span
+                class="chip"
+                :class="
+                  s.taskDetail.verification.conclusion === 'passed' ? 'chip-teal' : 'chip-rose'
+                "
+              >
+                <span class="dot" />{{ s.taskDetail.verification.conclusion }}
+              </span>
+              <span class="chip mono">
+                {{ s.taskDetail.verification.verifier_principal_id }}
+              </span>
+            </div>
+            <p v-if="s.taskDetail.verification.failure_reason" class="prose">
+              {{ s.taskDetail.verification.failure_reason }}
+            </p>
+            <ul v-if="checks.length > 0" class="rows">
+              <li v-for="check in checks" :key="check.name" class="check">
+                <span
+                  class="check__mark"
+                  :class="check.passed ? 'check__mark--ok' : 'check__mark--no'"
+                >
+                  {{ check.passed ? '✓' : '✗' }}
+                </span>
+                <div class="check__body">
+                  <span class="check__name">{{ check.name }}</span>
+                  <span v-if="check.actual" class="check__actual">{{ check.actual }}</span>
+                </div>
+              </li>
+            </ul>
+            <div v-if="judge" class="judge">
+              <span class="chip" :class="verdictTone(judge.grounded)">
+                有据 {{ verdictText(judge.grounded) }}
+              </span>
+              <span class="chip" :class="verdictTone(judge.criteria)">
+                达标 {{ verdictText(judge.criteria) }}
+              </span>
+              <p v-if="judge.reason" class="prose">{{ judge.reason }}</p>
+            </div>
+          </section>
+
           <section v-if="timeline.length > 0" class="block">
             <h3 class="eyebrow">事件时间线</h3>
             <ol class="tl">
@@ -462,6 +566,19 @@ const timeline = computed(() => {
             >
               <Ban :size="13" /><span>取消任务</span>
             </button>
+          </section>
+
+          <section v-if="requeue" class="block">
+            <h3 class="eyebrow">控制</h3>
+            <button
+              v-if="requeue === 'retry' || rerunBlocked === null"
+              class="btn btn-sm btn-ghost"
+              type="button"
+              @click="store.retryTask(task.task_id, 'requeued from console')"
+            >
+              <RotateCcw :size="13" /><span>{{ requeue === 'retry' ? '重新排队' : '重跑' }}</span>
+            </button>
+            <p v-else class="prose">{{ rerunBlocked }}</p>
           </section>
         </div>
       </template>
@@ -526,6 +643,21 @@ const timeline = computed(() => {
   display: flex;
   flex-direction: column;
   gap: var(--s-5);
+}
+
+.dock__composer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 10px var(--s-5) calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line-1);
+  background: var(--bg-1);
+  border-radius: 0 0 var(--r-4) var(--r-4);
+}
+.dock__composer .input {
+  flex: 1;
+  min-width: 0;
 }
 
 .chips {
@@ -685,45 +817,6 @@ const timeline = computed(() => {
   gap: var(--s-2);
 }
 
-.msgs {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-}
-.msg {
-  padding: var(--s-3);
-  border-radius: var(--r-2);
-  background: var(--bg-2);
-  border: 1px solid var(--line-1);
-}
-.msg__meta {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  font-size: var(--t-11);
-  color: var(--ink-4);
-  margin-bottom: 4px;
-}
-.msg__time {
-  margin-left: auto;
-}
-.msg__text {
-  font-size: var(--t-13);
-  color: var(--ink-1);
-  overflow-wrap: anywhere;
-}
-.chip-sm {
-  height: 18px;
-  padding: 0 6px;
-  font-size: 10px;
-}
-
-.composer {
-  display: flex;
-  gap: var(--s-2);
-  margin-top: var(--s-2);
-}
-
 .attempt {
   display: flex;
   align-items: center;
@@ -739,6 +832,57 @@ const timeline = computed(() => {
   margin-left: auto;
   color: var(--ink-4);
   font-size: var(--t-12);
+}
+
+/* ---- verification ---- */
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: 6px 0;
+  font-size: var(--t-13);
+}
+.check__mark {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-weight: 700;
+}
+.check__mark--ok {
+  color: var(--teal);
+}
+.check__mark--no {
+  color: var(--rose);
+}
+.check__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.check__name {
+  color: var(--ink-1);
+  font-weight: 550;
+}
+.check__actual {
+  color: var(--ink-3);
+  font-size: var(--t-12);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.judge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--line-1);
+}
+.judge .prose {
+  flex-basis: 100%;
 }
 
 /* ---- timeline ---- */

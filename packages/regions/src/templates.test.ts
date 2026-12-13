@@ -66,7 +66,7 @@ describe('built-in region templates (§49)', () => {
     expect(server?.forbidden.join(' ')).toContain('无审批重启');
   });
 
-  it('keeps historical out-of-scope templates retained without presenting them as current', () => {
+  it('keeps historical templates out of the current set and states the phone bridge scope', () => {
     expect(CURRENT_REGION_TEMPLATES).toHaveLength(17);
     expect(RETAINED_REGION_TEMPLATES.map((template) => template.template_id)).toEqual([
       'news',
@@ -75,7 +75,7 @@ describe('built-in region templates (§49)', () => {
       'media-editing',
     ]);
     expect(findRegionTemplate('coding-workspace')?.objective).toContain('Pi 样板');
-    expect(findRegionTemplate('phone')?.objective).toContain('通用节点协议');
+    expect(findRegionTemplate('phone')?.objective).toContain('只读 ADB');
   });
 
   it('rejects a duplicate id', () => {

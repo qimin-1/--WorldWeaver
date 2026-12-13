@@ -142,7 +142,15 @@ export const BUILTIN_CAPABILITIES: readonly CapabilityDefinition[] = [
     'Read bounded allow-listed service logs. Returns unit, lines (bounded), truncated and since.',
     'private',
   ),
-  read('device.state.read.v1', 'Read authorised device state', 'private'),
+  read(
+    'device.state.read.v1',
+    'Read authorised device state. One entry per connected phone: device_id (ADB serial), model, ' +
+      'manufacturer, android_version, online, state, battery_percent, battery_status, ' +
+      'battery_temperature_c, thermal_max_c, memory_used_bytes, memory_total_bytes, ' +
+      'storage_used_bytes, storage_total_bytes, storage_available_bytes, observed_at. A value the ' +
+      'device does not expose is null.',
+    'private',
+  ),
   read('shop.order.read.v1', 'Read authorised shop orders', 'private'),
   read('shop.product.read.v1', 'Read authorised shop products', 'internal'),
   {
@@ -182,6 +190,157 @@ export const BUILTIN_CAPABILITIES: readonly CapabilityDefinition[] = [
     async: true,
     unknown_result_policy: 'reconcile_before_retry',
     timeout_seconds: 120,
+  },
+
+  // --- The centre's own reads and records ---------------------------------------------
+  //
+  // A capability is offered to an agent only when it is both implemented and registered (§11.3).
+  // These are the ones the centre can genuinely perform against its own tables, so they are
+  // declared here and implemented in the server's executor registry. Anything a template names
+  // that is NOT in this list is deliberately absent: a tool nobody can run is worse than no tool,
+  // because the model would be told it exists and then be refused.
+  read(
+    'archive.search.v1',
+    'Search the immutable event archive. Returns events (global_seq, event_id, event_type, ' +
+      'aggregate_type, aggregate_id, sequence, occurred_at, source, subject, sensitivity, data, ' +
+      'task_id) and next_cursor. Filter by aggregate_type, aggregate_id, event_type or task_id. ' +
+      'Events above the caller sensitivity are never returned.',
+    'internal',
+  ),
+  read(
+    'metrics.analyze.v1',
+    'Analyse operational metrics over a window. Returns window, tasks (total, by_status, ' +
+      'succeeded, failed, result_unknown, cancelled), retries, lease_conflicts, ' +
+      'spent_model_minor, feedback, failure_rate, plus tool_operations_by_status, ' +
+      'model_calls and unknown_priced_calls.',
+    'internal',
+  ),
+  read(
+    'observation.read.v1',
+    'Read recorded observations and the digital twin of a subject. Returns observations ' +
+      '(observation_id, connector_id, subject_type, subject_id, observation_type, occurred_at, ' +
+      'observed_at, fresh, fresh_until, clock_suspect, quality_flags, normalized_data) and, when ' +
+      'a subject_id is given, twin (state, conflicts, stale, last_observed_at).',
+    'internal',
+  ),
+  {
+    ...read(
+      'observation.write.v1',
+      'Record one observation from a connector. Returns observation_id, outcome (inserted or ' +
+        'merged), dedup_key and clock_suspect. A repeated delivery updates the existing record ' +
+        'instead of creating a second one.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['connector_id', 'external_id'],
+  },
+  {
+    ...read(
+      'digital_twin.update.v1',
+      'Merge one source’s claims into a subject’s digital twin. Returns state, conflicts ' +
+        '(field, claimed, existing, source, at), stale and last_observed_at. A field another ' +
+        'source claimed differently is recorded as a conflict, never silently overwritten.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['subject_type', 'subject_id', 'source_id'],
+  },
+  {
+    ...read(
+      'action_candidate.create.v1',
+      'Record an action candidate for a subject. Returns candidate_id and outcome (created or ' +
+        'updated). A candidate that is already open is updated with more evidence rather than ' +
+        'duplicated.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['subject_type', 'subject_id', 'kind'],
+  },
+  {
+    ...read(
+      'notification.send.v1',
+      'Send a notification to a user principal. Returns notification_id, recipient_principal_id, ' +
+        'kind, delivered_at and suppressed_reason (null when delivered). A message inside the ' +
+        'recipient’s quiet hours is stored but not delivered, and says so.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['recipient_principal_id', 'kind'],
+  },
+  {
+    ...read(
+      'quiet_hours.manage.v1',
+      'Read or set the quiet hours of a user principal. Returns recipient_principal_id, ' +
+        'quiet_hours_start, quiet_hours_end, timezone and updated. Omit start and end to read; ' +
+        'give both (0-23) to set, or both null to clear.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['recipient_principal_id'],
+  },
+  {
+    ...read(
+      'optimization.propose.v1',
+      'Raise an optimisation proposal for human approval. Returns proposal_id, status (proposed), ' +
+        'area, root_cause, regression_test and rollback. The proposal never applies itself and ' +
+        'can never be approved by the principal that raised it.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R2',
+    approval: 'policy',
+    lease_mode: 'shared',
+  },
+  {
+    ...read(
+      'replay.create.v1',
+      'Create a replay request for a task or an event range, so the same inputs can be run ' +
+        'again and compared. Returns replay_id, scope, status (requested), requested_at and the ' +
+        'reference the replay reads from.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['task_id', 'from_global_seq', 'to_global_seq'],
+  },
+  {
+    ...read(
+      'regression.test.run.v1',
+      'Record a regression test run against a proposal. Returns run_id, proposal_id, test_name, ' +
+        'verdict (pass, fail or inconclusive) and recorded_at. The run is a record, not an ' +
+        'execution: the region states what it replayed and what came back.',
+      'internal',
+    ),
+    read_only: false,
+    side_effects: true,
+    risk: 'R1',
+    approval: 'none',
+    lease_mode: 'shared',
+    idempotency_key_fields: ['proposal_id', 'test_name'],
   },
 ];
 

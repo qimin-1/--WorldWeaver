@@ -225,6 +225,10 @@ export interface TaskDetail {
     finished_at: string | null;
     spent_model_minor: number;
     budget: Record<string, unknown>;
+    /** What the last attempt produced, including the judge's own words when there was one. */
+    result: Record<string, unknown> | null;
+    /** Why a rerun is not offered, or null when it is. */
+    rerun_blocked_reason: string | null;
   };
   attempts: {
     id: string;
@@ -235,6 +239,15 @@ export interface TaskDetail {
     finished_at: string | null;
     error_code: string | null;
   }[];
+  verification: {
+    verification_id: string;
+    conclusion: string;
+    failure_reason: string | null;
+    verifier_principal_id: string;
+    created_at: string;
+    checks: unknown;
+    evidence_refs: unknown;
+  } | null;
   timeline: {
     event_id: string;
     type: string;
@@ -242,6 +255,36 @@ export interface TaskDetail {
     sequence: number;
     data: Record<string, unknown>;
   }[];
+}
+
+/** One verification check as the server stored it (§13.2): a name, what was expected, what was found. */
+export interface VerificationCheckView {
+  name: string;
+  expected?: string;
+  actual?: string;
+  passed: boolean;
+}
+
+export interface WaitingItem {
+  task_id: string;
+  title: string;
+  status: string;
+  created_by: string;
+  created_at: string;
+  agent_instance_id: string | null;
+  agent_status: string | null;
+  awaiting_approval: number;
+  oldest_waiting_seconds: number;
+  spent_model_minor: number;
+  budget_minor: number | null;
+}
+
+export interface WaitingView {
+  generated_at: string;
+  total: number;
+  by_status: Record<string, number>;
+  oldest: WaitingItem | null;
+  items: WaitingItem[];
 }
 
 export interface TaskRow {
@@ -253,6 +296,80 @@ export interface TaskRow {
   started_at: string | null;
   finished_at: string | null;
   spent_model_minor: number;
+}
+
+/* ------------------------------------------------------------------ schedules */
+
+export type ScheduleStatus = 'active' | 'paused' | 'ended';
+export type OverlapPolicy = 'skip' | 'queue_one' | 'allow';
+export type CatchUpPolicy = 'none' | 'catch_up_once';
+
+export interface ScheduleView {
+  schedule_id: string;
+  slug: string;
+  title: string;
+  goal: string;
+  completion_criteria: string[];
+  allowed_regions: string[];
+  allowed_capabilities: string[];
+  cron: string | null;
+  interval_minutes: number | null;
+  timezone: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  budget_minor: number | null;
+  daily_budget_minor: number | null;
+  overlap_policy: OverlapPolicy;
+  catch_up: CatchUpPolicy;
+  jitter_seconds: number;
+  status: ScheduleStatus;
+  pause_reason: string | null;
+  paused_at: string | null;
+  remaining_runs: number | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_task_id: string | null;
+  last_outcome: string | null;
+  run_count: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleRunView {
+  run_id: string;
+  schedule_id: string;
+  due_at: string;
+  fired_at: string;
+  outcome: string;
+  detail: string | null;
+  task_id: string | null;
+}
+
+export interface ScheduleDetail {
+  schedule: ScheduleView;
+  runs: ScheduleRunView[];
+  unfinished: { task_id: string; status: string; title: string }[];
+}
+
+export interface CreateScheduleInput {
+  slug: string;
+  title: string;
+  goal: string;
+  completion_criteria: string[];
+  allowed_regions: string[];
+  allowed_capabilities: string[];
+  cron?: string | null;
+  interval_minutes?: number | null;
+  timezone?: string;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  budget_minor?: number | null;
+  daily_budget_minor?: number | null;
+  overlap_policy?: OverlapPolicy;
+  catch_up?: CatchUpPolicy;
+  jitter_seconds?: number;
+  remaining_runs?: number | null;
 }
 
 /* ------------------------------------------------------------------ world layout */
@@ -293,6 +410,13 @@ export interface RegionTemplate {
   ui: string[];
   acceptance: string;
   scope: 'current' | 'legacy-retained';
+  /** Per capability: whether an agent can actually be given it on this deployment. */
+  capabilities_detail?: {
+    name: string;
+    usable: boolean;
+    registered_only: boolean;
+  }[];
+  usable_capability_count?: number;
 }
 
 export interface RegionTemplatesResponse {
@@ -333,6 +457,8 @@ export interface ModelProviderView {
   models: string[];
   health: string;
   enabled: boolean;
+  max_context_tokens: number | null;
+  max_output_tokens: number | null;
 }
 
 export interface ModelProfileView {
@@ -341,6 +467,19 @@ export interface ModelProfileView {
   display_name: string;
   config: Record<string, unknown>;
   max_sensitivity: string;
+}
+
+/** The primary route a profile points at: which provider, which of its models. */
+export function profilePrimary(profile: ModelProfileView): {
+  provider_slug: string;
+  model: string;
+} {
+  const primary = (profile.config as { primary?: { provider_slug?: unknown; model?: unknown } })
+    .primary;
+  return {
+    provider_slug: typeof primary?.provider_slug === 'string' ? primary.provider_slug : '',
+    model: typeof primary?.model === 'string' ? primary.model : '',
+  };
 }
 
 export interface ModelConnectionResult {
@@ -620,10 +759,43 @@ export const api = {
 
   task: (id: string) => request<TaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`),
 
+  retryTask: (id: string, reason: string) =>
+    request<{ retry_scheduled: boolean; rerun_task_id: string | null }>(
+      `/api/v1/tasks/${encodeURIComponent(id)}/retry`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    ),
+
+  waiting: () => request<WaitingView>('/api/v1/waiting'),
+
   cancelTask: (id: string, reason: string) =>
     request<{ cancel: unknown }>(`/api/v1/tasks/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    }),
+
+  /* schedules */
+  schedules: () => request<{ schedules: ScheduleView[] }>('/api/v1/schedules'),
+
+  schedule: (id: string) => request<ScheduleDetail>(`/api/v1/schedules/${encodeURIComponent(id)}`),
+
+  createSchedule: (input: CreateScheduleInput) =>
+    request<{ schedule: ScheduleView }>('/api/v1/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  pauseSchedule: (id: string, reason: string) =>
+    request<{ schedule: ScheduleView }>(`/api/v1/schedules/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  resumeSchedule: (id: string) =>
+    request<{ schedule: ScheduleView }>(`/api/v1/schedules/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
     }),
 
   /* regions */
@@ -694,6 +866,16 @@ export const api = {
         max_sensitivity: input.maxSensitivity,
       }),
     }),
+
+  /** Point a profile at another model of the same provider. */
+  switchProfileModel: (profileSlug: string, providerSlug: string, model: string) =>
+    request<{ profile: ModelProfileView }>(
+      `/api/v1/models/profiles/${encodeURIComponent(profileSlug)}/model`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ provider_slug: providerSlug, model }),
+      },
+    ),
 
   testModelProvider: (slug: string) =>
     request<{

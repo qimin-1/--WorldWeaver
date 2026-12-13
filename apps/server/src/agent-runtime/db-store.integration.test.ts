@@ -52,6 +52,8 @@ function fakeModelRuntime(): AgentModelRuntime & { usage: ModelUsageRecord[] } {
       providerSlug: 'runtime-fake',
       providerId: 'provider-row',
       maxSensitivity: 'internal',
+      maxContextTokens: null,
+      maxOutputTokens: null,
     }),
     recordModelUsage: async (record) => {
       usage.push(record);
@@ -205,6 +207,7 @@ describe.skipIf(!hasTestDatabase)('agent runtime store (§8.3, §12.3)', () => {
       regionDefaults: { max_workers: 2, max_observers: 10, session_ttl_seconds: 900 },
       maxSessionTtlSeconds: 3_600,
       historyMessages: 6,
+      defaultTaskBudgetMinor: 50,
     });
   });
 
@@ -631,11 +634,38 @@ describe.skipIf(!hasTestDatabase)('agent runtime store (§8.3, §12.3)', () => {
       allowedRegions: [regionId],
       allowedCapabilities: ['server.metrics.read.v1'],
       createdBy: `agent:${free}`,
+      // An agent-authored task is never unbounded: a loop that creates tasks would otherwise
+      // spend without limit, and the gateway has nothing to refuse against (§9.6).
+      budget: { max_model_cost: 50 },
     });
     expect(await actionsFor(free, null).listTasks(5)).toEqual([
       expect.objectContaining({ task_id: created.taskId, title: '查看负载', status: 'queued' }),
       expect.objectContaining({ task_id: liveTask }),
     ]);
+  });
+
+  it('reads the remaining budget of a running task from the persisted counters', async () => {
+    const centreTask = await dispatchTo(free);
+    await db
+      .update(tables.tasks)
+      .set({ budget: { max_model_cost: 100 }, spentModelMinor: 37 })
+      .where(eq(tables.tasks.id, centreTask));
+
+    // Two workers must see the same number, so it comes from the row and not from memory.
+    expect(await store.remainingBudget(scopeOf(free, centreTask))).toBe(63);
+
+    await db
+      .update(tables.tasks)
+      .set({ spentModelMinor: 100 })
+      .where(eq(tables.tasks.id, centreTask));
+    expect(await store.remainingBudget(scopeOf(free, centreTask))).toBe(0);
+  });
+
+  it('treats a conversation turn and an unbounded task as unlimited', async () => {
+    expect(await store.remainingBudget(scopeOf(free, null))).toBeNull();
+
+    const unbounded = await makeTask({ status: 'dispatching', regions: [regionId] });
+    expect(await store.remainingBudget(scopeOf(free, unbounded))).toBeNull();
   });
 
   it('runs a claimed task to the end: verification, success, agent released', async () => {

@@ -59,11 +59,22 @@ describe('loadConfig — agent runtime', () => {
       enabled: false,
       pollMs: 2_000,
       maxSteps: 12,
-      maxOutputTokens: 2_048,
+      // The models this deployment connects declare 110k of output; the old 2,048 was a guess
+      // that silently cut long answers short.
+      maxOutputTokens: 110_000,
       stepTimeoutMs: 120_000,
       maxConcurrentTurns: 2,
       judgeEnabled: true,
     });
+  });
+
+  it('takes a per-call output ceiling from the environment, up to a sanity bound', () => {
+    expect(
+      loadConfig({ ...baseEnv(), WH_AGENTS_MAX_OUTPUT_TOKENS: '8192' }).agents.maxOutputTokens,
+    ).toBe(8_192);
+    expect(() => loadConfig({ ...baseEnv(), WH_AGENTS_MAX_OUTPUT_TOKENS: '999999' })).toThrow(
+      /WH_AGENTS_MAX_OUTPUT_TOKENS/,
+    );
   });
 
   it('enables without a provider in the environment: one connected through the console serves too', () => {

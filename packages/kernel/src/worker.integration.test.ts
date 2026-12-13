@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { Pool } from 'pg';
 
 import { newId } from '@world-harness/protocol';
@@ -21,6 +21,8 @@ import {
   type EventSink,
 } from '@world-harness/events';
 
+import { raiseAlert } from './alerts.js';
+import { INSPECTOR_REGION_SLUG, raiseInspectorTasksForAlerts } from './proactive.js';
 import { runWorkerTick } from './worker.js';
 
 const TEST_URL = process.env.WH_TEST_DATABASE_URL;
@@ -202,5 +204,132 @@ describe.skipIf(!hasTestDatabase)('coordination worker tick (§28.3, §47)', () 
     // The sweeps appended new facts (node.offline/approval.expired/session expiry is not an event),
     // so a second tick may publish those, but it must not re-deliver the first batch.
     expect(delivered.length).toBeGreaterThanOrEqual(firstCount);
+  });
+});
+
+/**
+ * Proactive inspection (§47.1, §12.7) driven the way the worker drives it.
+ *
+ * The rule: a persistent alert produces ONE investigation, and every tick after that says so
+ * without writing an event. That second half is not cosmetic. The "already open" check only looks
+ * at unfinished tasks, so once an investigation finishes the call reaches `createTask`, which
+ * deduplicates on its own idempotency key and returns the existing task id. Counting that no-op as
+ * a new investigation wrote one `alert.investigation_created` event per 15-second sweep per alert —
+ * 3,083 of them in six hours in production, all pointing at tasks that already existed.
+ */
+describe.skipIf(!hasTestDatabase)('proactive inspection (§47.1)', () => {
+  let pool: Pool;
+  let db: Db;
+  let tenantId: string;
+  let regionId: string;
+
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: TEST_URL, max: 4 });
+    db = createDb(pool);
+  });
+
+  afterAll(async () => {
+    if (tenantId !== undefined) await cleanTenant(db, tenantId);
+    await pool.end();
+  });
+
+  beforeEach(async () => {
+    if (tenantId !== undefined) await cleanTenant(db, tenantId);
+    tenantId = newId();
+    regionId = newId();
+    await db.insert(tables.tenants).values({
+      id: tenantId,
+      slug: `proactive-${tenantId.slice(0, 8)}`,
+      displayName: 'proactive test',
+      status: 'active',
+    });
+    await db.insert(tables.regions).values({
+      id: regionId,
+      tenantId,
+      slug: INSPECTOR_REGION_SLUG,
+      displayName: 'Review',
+      kind: 'virtual',
+      desiredState: 'active',
+      actualState: 'active',
+      health: 'healthy',
+    });
+  });
+
+  async function raiseWarning(): Promise<string> {
+    return withTransaction(pool, async (_tx, client) => {
+      const raised = await raiseAlert(createTx(client), {
+        tenantId,
+        severity: 'warning',
+        category: 'daily_check.outbox_backlog',
+        summary: 'unpublished outbox rows (1)',
+        evidenceRef: 'check:outbox_backlog',
+      });
+      return raised.alert.alert_id;
+    });
+  }
+
+  async function investigationEvents(): Promise<number> {
+    const rows = await db
+      .select({ id: tables.events.eventId })
+      .from(tables.events)
+      .where(
+        and(
+          eq(tables.events.tenantId, tenantId),
+          eq(tables.events.eventType, 'alert.investigation_created'),
+        ),
+      );
+    return rows.length;
+  }
+
+  it('does not repeat the investigation event once the first task has finished', async () => {
+    const alertId = await raiseWarning();
+    const nowMs = Date.now();
+
+    const first = await withTransaction(pool, async (_tx, client) =>
+      raiseInspectorTasksForAlerts(createTx(client), { tenantId, budgetMinor: 100, nowMs }),
+    );
+    expect(first.created).toBe(1);
+    expect(first.task_ids).toHaveLength(1);
+    expect(await investigationEvents()).toBe(1);
+
+    // The investigation finishes. It is no longer "open", so the unfinished-task check lets the
+    // next tick through — and the idempotency key must turn that into a skip, not a second event.
+    await db
+      .update(tables.tasks)
+      .set({ status: 'succeeded' })
+      .where(eq(tables.tasks.id, first.task_ids[0]!));
+
+    const second = await withTransaction(pool, async (_tx, client) =>
+      raiseInspectorTasksForAlerts(createTx(client), {
+        tenantId,
+        budgetMinor: 100,
+        nowMs: nowMs + 15_000,
+      }),
+    );
+    expect(second.created).toBe(0);
+    expect(second.task_ids).toHaveLength(0);
+    expect(second.skipped).toHaveLength(1);
+    expect(second.skipped[0]!.alert_id).toBe(alertId);
+    expect(second.skipped[0]!.reason).toContain('already investigated');
+    expect(await investigationEvents()).toBe(1);
+  });
+
+  it('leaves informational alerts alone', async () => {
+    await withTransaction(pool, async (_tx, client) =>
+      raiseAlert(createTx(client), {
+        tenantId,
+        severity: 'info',
+        category: 'daily_check.approvals_waiting_over_1h',
+        summary: 'one approval waiting (1)',
+        evidenceRef: 'check:approvals_waiting_over_1h',
+      }),
+    );
+
+    const report = await withTransaction(pool, async (_tx, client) =>
+      raiseInspectorTasksForAlerts(createTx(client), { tenantId, budgetMinor: 100 }),
+    );
+    expect(report.considered).toBe(0);
+    expect(report.created).toBe(0);
+    expect(await investigationEvents()).toBe(0);
   });
 });

@@ -39,6 +39,7 @@ const ANSWER_RULES = [
   'Reply in the language the user wrote in.',
   'State as fact only what a tool result in this conversation shows; when something was not checked, say that it was not.',
   'Never describe a tool call you did not make.',
+  'Report the data fields a capability returns. Do not quote its transport envelope (ok, output) or an operation id, and do not announce the region you entered, unless the question or a criterion asks for it.',
 ].join(' ');
 
 /** The answer that ends a task has one more obligation: it must be checkable against the criteria. */
@@ -99,7 +100,7 @@ export const BASE_TOOL_CREATE_TASK: ToolSchema = {
         type: 'array',
         items: { type: 'string' },
         description:
-          'What must be true for the task to count as done, each stated so that a tool result can show it. Use only fields the chosen capability description names.',
+          'What must be true for the task to count as done, each stated so that a tool result can show it. Use only fields the chosen capability description names. State data to report; do not forbid mentioning the tool envelope or run metadata.',
       },
     },
     required: ['title', 'goal', 'region_id', 'capabilities', 'completion_criteria'],

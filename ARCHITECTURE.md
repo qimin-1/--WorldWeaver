@@ -69,13 +69,13 @@ the source of real bugs:
 
 ## Where things run
 
-| Process | Responsibility |
-|---|---|
-| `apps/server` | the HTTP surface and the control plane |
-| `apps/worker` | outbox delivery, retention sweeps, the standalone Pi code-task worker |
-| `apps/console` | the served front end (3D operator console, Three.js) |
-| `apps/web` | the earlier 2D console, kept as a reference |
-| `apps/node-agent` | the agent a machine runs to join the world as a node |
+| Process           | Responsibility                                                        |
+| ----------------- | --------------------------------------------------------------------- |
+| `apps/server`     | the HTTP surface and the control plane                                |
+| `apps/worker`     | outbox delivery, retention sweeps, the standalone Pi code-task worker |
+| `apps/console`    | the served front end (3D operator console, Three.js)                  |
+| `apps/web`        | the earlier 2D console, kept as a reference                           |
+| `apps/node-agent` | the agent a machine runs to join the world as a node                  |
 
 The worker runs inline by default; `WH_WORKER_INLINE=false` gives it its own
 process. Both modes must behave identically, which is why outbox tests exercise
@@ -99,7 +99,7 @@ be validated is rejected at the edge, not deep inside a handler.
   `index.ts` public surface, and no import from `apps/`.
 - **New HTTP route** — added to the owning package's router.
 - **New model provider** — a connection plus a capability declaration. The
-  gateway resolves candidates by the *requested* model, not by the route's
+  gateway resolves candidates by the _requested_ model, not by the route's
   default; getting that backwards sends a request to a provider that does not
   host the model.
 

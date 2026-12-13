@@ -19,7 +19,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from '@world-harness/identity';
@@ -67,9 +67,18 @@ import { buildWorldView, tasksInRegion } from '@world-harness/ui-projection';
 import { FilesystemBlobStore } from '@world-harness/artifacts';
 import {
   acknowledgeCancel,
+  createSchedule,
   createTask,
+  getSchedule,
+  listScheduleRuns,
+  listSchedules,
+  pauseSchedule,
   requestCancel,
+  resumeSchedule,
   rollUpSubtasks,
+  unfinishedTasksOf,
+  type CatchUpPolicy,
+  type OverlapPolicy,
   type TaskBudget,
 } from '@world-harness/tasks';
 import {
@@ -223,6 +232,7 @@ import {
   connectModelProvider,
   disableModelProvider,
   probeModelProvider,
+  switchProfileModel,
 } from './model-provider-admin.js';
 import { registerReadApi } from './read-api.js';
 
@@ -1394,6 +1404,29 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         )
         .orderBy(desc(tables.taskAttempts.attemptNo));
 
+      // The verification verdict and its individual checks. Before this the console could show
+      // "failed" and nothing else: an operator had to read the database to learn which check
+      // failed and why, which is the one thing §13.2 exists to make visible.
+      const verificationRows = await db
+        .select()
+        .from(tables.verifications)
+        .where(
+          and(
+            eq(tables.verifications.tenantId, identity.tenantId),
+            eq(tables.verifications.taskId, request.params.id),
+          ),
+        )
+        .orderBy(desc(tables.verifications.createdAt))
+        .limit(1);
+      const verification = verificationRows[0];
+
+      // Whether a rerun can actually produce a valid task. `completion_criteria` has no column of
+      // its own, so a row whose stored spec never carried one cannot be rerun: `createTask`
+      // requires at least one criterion (§4.4). The console asks here rather than finding out from
+      // a 400, and a criterion is never invented to make the button work.
+      const criteria = (task.spec as { completion_criteria?: unknown }).completion_criteria;
+      const hasCriteria = Array.isArray(criteria) && criteria.length > 0;
+
       return {
         task: {
           id: task.id,
@@ -1406,6 +1439,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           finished_at: task.finishedAt?.toISOString() ?? null,
           spent_model_minor: Number(task.spentModelMinor),
           budget: task.budget,
+          /** What the last attempt produced, including the judge's own words when there was one. */
+          result: attempts[0]?.result ?? null,
+          /**
+           * Why a rerun is not offered, or null when it is. `result_unknown` needs reconciliation,
+           * not a retry; a row without a completion criterion cannot be rebuilt into a valid task.
+           */
+          rerun_blocked_reason:
+            task.status === 'result_unknown'
+              ? '结果未知，需先对账'
+              : hasCriteria
+                ? null
+                : '原任务没有记录完成标准，无法重跑',
         },
         attempts: attempts.map((attempt) => ({
           id: attempt.id,
@@ -1416,6 +1461,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           finished_at: attempt.finishedAt?.toISOString() ?? null,
           error_code: attempt.errorCode,
         })),
+        verification:
+          verification === undefined
+            ? null
+            : {
+                verification_id: verification.id,
+                conclusion: verification.conclusion,
+                failure_reason: verification.failureReason,
+                verifier_principal_id: verification.verifierPrincipalId,
+                created_at: verification.createdAt.toISOString(),
+                checks: verification.checks,
+                evidence_refs: verification.evidenceRefs,
+              },
         timeline: events.map((event) => ({
           event_id: event.eventId,
           type: event.type,
@@ -1532,6 +1589,256 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
     },
   );
+
+  // -------------------------------------------------------------------------
+  // Who is waiting on what (§12.6, §30.3)
+  //
+  // The question an operator actually has is not "list the queue" but "what is stuck and on whom".
+  // This answers it in one read: every unfinished task, who created it, which agent holds it, and
+  // the oldest thing in each waiting state. `oldest_waiting_seconds` is what turns a long queue
+  // into a visible problem — a task queued for two days looks identical to one queued for a minute
+  // in a list.
+  // -------------------------------------------------------------------------
+  app.get('/api/v1/waiting', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      const nowMs = Date.now();
+      const rows = await db
+        .select({
+          id: tables.tasks.id,
+          title: tables.tasks.title,
+          status: tables.tasks.status,
+          createdBy: tables.tasks.createdBy,
+          createdAt: tables.tasks.createdAt,
+          queuedAt: tables.tasks.queuedAt,
+          startedAt: tables.tasks.startedAt,
+          spentModelMinor: tables.tasks.spentModelMinor,
+          budget: tables.tasks.budget,
+          attemptAgentId: tables.taskAttempts.agentInstanceId,
+        })
+        .from(tables.tasks)
+        .leftJoin(tables.taskAttempts, eq(tables.taskAttempts.id, tables.tasks.currentAttemptId))
+        .where(
+          and(
+            eq(tables.tasks.tenantId, identity.tenantId),
+            inArray(tables.tasks.status, [
+              'proposed',
+              'awaiting_approval',
+              'queued',
+              'dispatching',
+              'running',
+              'waiting_tool',
+              'waiting_input',
+              'verifying',
+              'retry_wait',
+              'blocked',
+              'cancel_requested',
+            ]),
+          ),
+        )
+        .orderBy(tables.tasks.createdAt)
+        .limit(200);
+
+      const agentIds = [
+        ...new Set(rows.map((row) => row.attemptAgentId).filter((id): id is string => id !== null)),
+      ];
+      const agents =
+        agentIds.length === 0
+          ? []
+          : await db
+              .select({ id: tables.agentInstances.id, status: tables.agentInstances.status })
+              .from(tables.agentInstances)
+              .where(
+                and(
+                  eq(tables.agentInstances.tenantId, identity.tenantId),
+                  inArray(tables.agentInstances.id, agentIds),
+                ),
+              );
+      const agentStatus = new Map(agents.map((agent) => [agent.id, agent.status]));
+
+      const approvals = await db
+        .select({ taskId: tables.approvals.taskId, count: sql<string>`count(*)` })
+        .from(tables.approvals)
+        .where(
+          and(
+            eq(tables.approvals.tenantId, identity.tenantId),
+            eq(tables.approvals.status, 'awaiting_user'),
+          ),
+        )
+        .groupBy(tables.approvals.taskId);
+      const awaitingApproval = new Map(approvals.map((row) => [row.taskId, Number(row.count)]));
+
+      const items = rows.map((row) => {
+        const since = row.startedAt ?? row.queuedAt ?? row.createdAt;
+        const budget = (row.budget ?? {}) as { max_model_cost?: unknown };
+        const ceiling = typeof budget.max_model_cost === 'number' ? budget.max_model_cost : null;
+        return {
+          task_id: row.id,
+          title: row.title,
+          status: row.status,
+          created_by: row.createdBy,
+          created_at: row.createdAt.toISOString(),
+          agent_instance_id: row.attemptAgentId,
+          agent_status:
+            row.attemptAgentId === null ? null : (agentStatus.get(row.attemptAgentId) ?? null),
+          awaiting_approval: awaitingApproval.get(row.id) ?? 0,
+          oldest_waiting_seconds: Math.max(0, Math.round((nowMs - since.getTime()) / 1000)),
+          spent_model_minor: Number(row.spentModelMinor),
+          budget_minor: ceiling,
+        };
+      });
+
+      const byStatus: Record<string, number> = {};
+      for (const item of items) byStatus[item.status] = (byStatus[item.status] ?? 0) + 1;
+
+      return {
+        generated_at: new Date(nowMs).toISOString(),
+        total: items.length,
+        by_status: byStatus,
+        /** The single oldest thing, so "what is stuck" needs no arithmetic. */
+        oldest: items[0] ?? null,
+        items,
+      };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Schedules: the world acting on its own (§12.7)
+  // -------------------------------------------------------------------------
+  app.get('/api/v1/schedules', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      return { schedules: await listSchedules(db, identity.tenantId) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/schedules/:id', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      const schedule = await getSchedule(db, identity.tenantId, request.params.id);
+      if (schedule === null) {
+        return reply
+          .code(404)
+          .send({ error: { code: 'VALIDATION_FAILED', message: 'schedule not found' } });
+      }
+      return {
+        schedule,
+        runs: await listScheduleRuns(db, identity.tenantId, request.params.id),
+        // What this schedule is waiting on, so "it has not fired" is never a mystery.
+        unfinished: await unfinishedTasksOf(db, identity.tenantId, request.params.id),
+      };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{
+    Body: {
+      slug?: string;
+      title?: string;
+      goal?: string;
+      completion_criteria?: string[];
+      allowed_regions?: string[];
+      allowed_capabilities?: string[];
+      cron?: string | null;
+      interval_minutes?: number | null;
+      timezone?: string;
+      starts_at?: string | null;
+      ends_at?: string | null;
+      budget_minor?: number | null;
+      daily_budget_minor?: number | null;
+      overlap_policy?: OverlapPolicy;
+      catch_up?: CatchUpPolicy;
+      jitter_seconds?: number;
+      remaining_runs?: number | null;
+    };
+  }>('/api/v1/schedules', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const body = request.body ?? {};
+      const nowMs = Date.now();
+      const schedule = await withTransaction(pool, async (_tx, client) =>
+        createSchedule(createTx(client), {
+          tenantId: identity.tenantId,
+          slug: body.slug ?? '',
+          title: body.title ?? '',
+          goal: body.goal ?? '',
+          completionCriteria: body.completion_criteria ?? [],
+          allowedRegions: body.allowed_regions ?? [],
+          allowedCapabilities: body.allowed_capabilities ?? [],
+          ...(body.cron === undefined ? {} : { cron: body.cron }),
+          ...(body.interval_minutes === undefined
+            ? {}
+            : { intervalMinutes: body.interval_minutes }),
+          ...(body.timezone === undefined ? {} : { timezone: body.timezone }),
+          ...(body.starts_at === undefined || body.starts_at === null
+            ? {}
+            : { startsAt: Date.parse(body.starts_at) }),
+          ...(body.ends_at === undefined || body.ends_at === null
+            ? {}
+            : { endsAt: Date.parse(body.ends_at) }),
+          ...(body.budget_minor === undefined ? {} : { budgetMinor: body.budget_minor }),
+          ...(body.daily_budget_minor === undefined
+            ? {}
+            : { dailyBudgetMinor: body.daily_budget_minor }),
+          ...(body.overlap_policy === undefined ? {} : { overlapPolicy: body.overlap_policy }),
+          ...(body.catch_up === undefined ? {} : { catchUp: body.catch_up }),
+          ...(body.jitter_seconds === undefined ? {} : { jitterSeconds: body.jitter_seconds }),
+          ...(body.remaining_runs === undefined ? {} : { remainingRuns: body.remaining_runs }),
+          createdBy: identity.userId,
+          nowMs,
+        }),
+      );
+      return reply.code(201).send({ schedule });
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>(
+    '/api/v1/schedules/:id/pause',
+    async (request, reply) => {
+      try {
+        const identity = requireIdentity(await identityOf(request));
+        requireRole(identity, 'operator');
+        const schedule = await withTransaction(pool, async (_tx, client) =>
+          pauseSchedule(createTx(client), {
+            tenantId: identity.tenantId,
+            scheduleId: request.params.id,
+            reason: request.body?.reason ?? '',
+            actorId: identity.userId,
+            nowMs: Date.now(),
+          }),
+        );
+        return { schedule };
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/api/v1/schedules/:id/resume', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'operator');
+      const schedule = await withTransaction(pool, async (_tx, client) =>
+        resumeSchedule(createTx(client), {
+          tenantId: identity.tenantId,
+          scheduleId: request.params.id,
+          actorId: identity.userId,
+          nowMs: Date.now(),
+        }),
+      );
+      return { schedule };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
 
   // -------------------------------------------------------------------------
   // Approvals (§29.3, §39.4)
@@ -1823,8 +2130,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       display_name?: string;
       base_url?: string;
       model?: string;
+      models?: string[];
       api_key?: string;
       max_sensitivity?: Sensitivity;
+      max_context_tokens?: number;
+      max_output_tokens?: number;
+      price_per_1k_input?: number | null;
+      price_per_1k_output?: number | null;
     };
   }>('/api/v1/models/providers', async (request, reply) => {
     try {
@@ -1839,8 +2151,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           displayName: body.display_name ?? '',
           baseUrl: body.base_url ?? '',
           model: body.model ?? '',
+          ...(Array.isArray(body.models) ? { models: body.models } : {}),
           apiKey: body.api_key ?? '',
           maxSensitivity: body.max_sensitivity ?? 'internal',
+          ...(typeof body.max_context_tokens === 'number'
+            ? { maxContextTokens: body.max_context_tokens }
+            : {}),
+          ...(typeof body.max_output_tokens === 'number'
+            ? { maxOutputTokens: body.max_output_tokens }
+            : {}),
+          ...(body.price_per_1k_input === undefined
+            ? {}
+            : { pricePer1kInput: body.price_per_1k_input }),
+          ...(body.price_per_1k_output === undefined
+            ? {}
+            : { pricePer1kOutput: body.price_per_1k_output }),
         }),
       );
       return reply.code(201).send(result);
@@ -1886,6 +2211,40 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     try {
       const identity = requireIdentity(await identityOf(request));
       return { grants: await grantsForTask(db, identity.tenantId, request.params.id) };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  /**
+   * Route a profile at a different model of the same provider.
+   *
+   * The provider records every model it serves, but a profile has one primary route; without this
+   * the other models are listed and unreachable.
+   */
+  app.post<{
+    Params: { slug: string };
+    Body: { provider_slug?: string; model?: string };
+  }>('/api/v1/models/profiles/:slug/model', async (request, reply) => {
+    try {
+      const identity = requireIdentity(await identityOf(request));
+      requireRole(identity, 'owner');
+      const body = request.body ?? {};
+      if (typeof body.provider_slug !== 'string' || body.provider_slug.trim().length === 0) {
+        throw new ProtocolError('VALIDATION_FAILED', 'provider_slug is required');
+      }
+      if (typeof body.model !== 'string' || body.model.trim().length === 0) {
+        throw new ProtocolError('VALIDATION_FAILED', 'model is required');
+      }
+      const profile = await withTransaction(pool, async (_tx, client) =>
+        switchProfileModel(createTx(client), {
+          tenantId: identity.tenantId,
+          profileSlug: request.params.slug,
+          providerSlug: body.provider_slug!,
+          model: body.model!,
+        }),
+      );
+      return { profile };
     } catch (err) {
       return fail(reply, err);
     }
@@ -3786,6 +4145,7 @@ export async function main(): Promise<void> {
         sink: jsonLineSink((line) => process.stdout.write(`${line}\n`)),
         intervalMs: config.worker.intervalMs,
         artifactDir: config.artifacts.localDir,
+        defaultTaskBudgetMinor: config.models.defaultTaskBudgetMinor,
         onError: (err) => {
           process.stderr.write(
             `worker tick failed: ${err instanceof Error ? err.message : String(err)}\n`,

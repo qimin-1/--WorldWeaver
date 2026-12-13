@@ -28,6 +28,9 @@ function elapsed(task: { started_at: string | null; finished_at: string | null }
   const end = task.finished_at === null ? Date.now() : new Date(task.finished_at).getTime();
   return duration((end - new Date(task.started_at).getTime()) / 1000);
 }
+
+/** Who is waiting on what: the unfinished work, oldest first, with what each one waits on. */
+const waiting = computed(() => s.waiting?.items ?? []);
 </script>
 
 <template>
@@ -61,6 +64,59 @@ function elapsed(task: { started_at: string | null; finished_at: string | null }
         <span class="strip__n num">{{ count }}</span>
       </div>
     </div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>谁在等什么</h2>
+        <span class="chip">{{ s.waiting?.total ?? 0 }}</span>
+      </div>
+      <div v-if="waiting.length === 0" class="empty">
+        <p>没有未完成的任务</p>
+      </div>
+      <div v-else class="table">
+        <div class="table__row table__row--wait table__row--head">
+          <span>标题</span>
+          <span>状态</span>
+          <span>执行者</span>
+          <span>卡在</span>
+          <span class="num">已等</span>
+          <span class="num">花费 / 上限</span>
+        </div>
+        <button
+          v-for="item in waiting"
+          :key="item.task_id"
+          class="table__row table__row--wait table__row--btn"
+          :class="{ 'table__row--on': s.selectedTaskId === item.task_id }"
+          type="button"
+          @click="store.selectTask(item.task_id)"
+        >
+          <span class="table__strong truncate">
+            {{ item.title }}
+            <small class="mono">{{ shortId(item.task_id) }}</small>
+          </span>
+          <span>
+            <span class="chip" :class="`chip-${label.taskTone(item.status)}`">
+              <span class="dot" />{{ label.taskStatus(item.status) }}
+            </span>
+          </span>
+          <span class="mono">
+            {{ item.agent_instance_id === null ? '未指派' : shortId(item.agent_instance_id) }}
+          </span>
+          <span>
+            <span v-if="item.awaiting_approval > 0" class="chip chip-amber">
+              等审批 {{ item.awaiting_approval }}
+            </span>
+            <span v-else-if="item.agent_status === null" class="chip">等指派</span>
+            <span v-else class="chip">{{ label.activity(item.agent_status) }}</span>
+          </span>
+          <span class="num">{{ duration(item.oldest_waiting_seconds) }}</span>
+          <span class="num">
+            {{ money(item.spent_model_minor) }}
+            <small>/ {{ money(item.budget_minor) }}</small>
+          </span>
+        </button>
+      </div>
+    </section>
 
     <section class="panel">
       <div v-if="rows.length === 0" class="empty">
@@ -210,6 +266,13 @@ function elapsed(task: { started_at: string | null; finished_at: string | null }
 }
 .table__row--on {
   background: var(--teal-dim);
+}
+.table__row--wait {
+  grid-template-columns: 2fr 1fr 0.9fr 1fr 0.8fr 1.1fr;
+}
+.table__row--wait small {
+  color: var(--ink-4);
+  font-weight: 400;
 }
 .table__strong {
   display: flex;

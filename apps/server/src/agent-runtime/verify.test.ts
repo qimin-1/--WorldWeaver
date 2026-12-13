@@ -173,6 +173,27 @@ describe('judgeMessages', () => {
     expect(prompt.endsWith('CPU 是 12%。')).toBe(true);
   });
 
+  it('gives the judge run metadata so citing a region or operation id is not a fabricated fact', () => {
+    const messages = judgeMessages({
+      goal: '读取服务器负载',
+      completion_criteria: ['负载已报告'],
+      operations: [operation],
+      answer: '已进入「服务机房」，operation_id 为 op-1；CPU 是 12%。',
+      runtime: { task_id: 'task-1', region_names: ['服务机房'] },
+    });
+
+    const prompt = messages[1]?.content ?? '';
+    expect(prompt).toContain('Run context');
+    expect(prompt).toContain('Task id: task-1');
+    expect(prompt).toContain('服务机房');
+    expect(prompt).toContain('"operation_id":"op-1"');
+    expect(prompt).toContain('"ok":true');
+    expect(messages[0]?.content).toContain('runtime metadata');
+    expect(messages[0]?.content).toContain('ok flag');
+    expect(messages[0]?.content).toContain('citing them does not make the answer ungrounded');
+    expect(messages[0]?.content).toContain('only restricts how the answer is worded');
+  });
+
   it('truncates a large tool output and says so', () => {
     const messages = judgeMessages({
       goal: 'g',

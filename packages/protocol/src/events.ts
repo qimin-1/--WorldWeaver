@@ -306,6 +306,24 @@ export const VERIFICATION_EVENTS = {
   failed: 'verification.failed',
 } as const;
 
+/**
+ * Schedule facts (§12.7).
+ *
+ * A firing is an event, and so is a refusal to fire: "this schedule was due and nothing was
+ * created" is the one answer an operator cannot reconstruct from the task table, because the
+ * task does not exist. Keeping `skipped` and `refused` as facts is what makes a silent
+ * schedule distinguishable from a broken one.
+ */
+export const SCHEDULE_EVENTS = {
+  created: 'schedule.created',
+  updated: 'schedule.updated',
+  paused: 'schedule.paused',
+  resumed: 'schedule.resumed',
+  ended: 'schedule.ended',
+  fired: 'schedule.fired',
+  skipped: 'schedule.skipped',
+} as const;
+
 export const ALL_KNOWN_EVENT_TYPES: readonly string[] = [
   ...Object.values(AGENT_EVENTS),
   ...Object.values(REGION_EVENTS),
@@ -322,6 +340,7 @@ export const ALL_KNOWN_EVENT_TYPES: readonly string[] = [
   ...Object.values(OPTIMIZATION_EVENTS),
   ...Object.values(FEEDBACK_EVENTS),
   ...Object.values(VERIFICATION_EVENTS),
+  ...Object.values(SCHEDULE_EVENTS),
 ];
 
 /**

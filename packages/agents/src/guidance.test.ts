@@ -30,6 +30,7 @@ describe('roleGuidance', () => {
       expect(guidance.persona.length, role).toBeGreaterThan(20);
       expect(guidance.persona).not.toContain('You act as:');
       expect(guidance.output_requirements).toContain('tool result');
+      expect(guidance.output_requirements).toContain('transport envelope');
     }
   });
 
@@ -65,6 +66,7 @@ describe('base tool schemas', () => {
       'capabilities',
       'completion_criteria',
     ]);
+    expect(JSON.stringify(BASE_TOOL_CREATE_TASK)).toContain('do not forbid');
   });
 });
 

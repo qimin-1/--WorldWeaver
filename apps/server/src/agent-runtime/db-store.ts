@@ -14,7 +14,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 
-import type { ChatMessage } from '@world-harness/models';
+import { readBudget, type ChatMessage } from '@world-harness/models';
 import {
   activateInstance,
   assertTransition,
@@ -53,6 +53,7 @@ import {
 import { assertIndependent, recordVerification } from '@world-harness/verification';
 
 import { centreExecutors } from './executors.js';
+import { memoriesForTurn, rememberFinishedTask } from './memory.js';
 import type { ChatModelRuntime } from '../model-runtime.js';
 import type {
   ClaimedMessage,
@@ -86,6 +87,8 @@ export interface DbTurnStoreOptions {
   readonly maxSessionTtlSeconds: number;
   /** How many earlier messages of the same agent a turn sees. */
   readonly historyMessages: number;
+  /** Model-spend ceiling given to a task an agent creates for itself, in minor units. */
+  readonly defaultTaskBudgetMinor: number;
   readonly nowMs?: () => number;
 }
 
@@ -461,6 +464,8 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
       model: resolved.model,
       providerSlug: resolved.providerSlug,
       maxSensitivity: resolved.maxSensitivity,
+      maxContextTokens: resolved.maxContextTokens,
+      maxOutputTokens: resolved.maxOutputTokens,
     };
   }
 
@@ -606,7 +611,7 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
         loadHistory(message.tenantId, message.agentInstanceId, message.id, { taskId: null }),
         routeOf(message.tenantId, message.agentInstanceId),
         regionEntries(db, message.tenantId),
-        centreExecutors(db, message.tenantId),
+        centreExecutors(db, message.tenantId, pool, `agent:${message.agentInstanceId}`, nowMs),
       ]);
       // Only what can actually be run: implemented by the centre and registered for this tenant.
       const capabilities = [...executors.values()].map((entry) => ({
@@ -624,6 +629,14 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
           capabilities.map((c) => c.name),
         ),
         capabilities,
+        memories: await memoriesForTurn(db, {
+          tenantId: message.tenantId,
+          // A conversation turn holds no task, so it reads only what this agent itself remembers.
+          taskId: null,
+          agentInstanceId: message.agentInstanceId,
+          maxSensitivity: route.maxSensitivity,
+          nowMs: nowMs(),
+        }),
       };
     },
 
@@ -660,6 +673,13 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
         history,
         route,
         regions,
+        memories: await memoriesForTurn(db, {
+          tenantId: task.tenantId,
+          taskId: task.taskId,
+          agentInstanceId: task.agentInstanceId,
+          maxSensitivity: route.maxSensitivity,
+          nowMs: nowMs(),
+        }),
       };
     },
 
@@ -685,6 +705,14 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
         if (task?.status === 'cancel_requested') return 'cancel_requested';
       }
       return null;
+    },
+
+    async remainingBudget(scope: TurnScope): Promise<number | null> {
+      // A conversation turn has no task to charge; the tenant-level policy is not this module's
+      // concern, so an unbounded conversation is `null`, not a guess.
+      if (scope.taskId === null) return null;
+      const verdict = await readBudget(db, scope.tenantId, scope.taskId);
+      return verdict.remainingMinor;
     },
 
     setAgentStatus: (scope, to, reason) =>
@@ -913,6 +941,9 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
               allowedRegions: [input.regionId],
               allowedCapabilities: input.capabilities,
               completionCriteria: input.completionCriteria,
+              // An agent-authored task gets the same ceiling an operator-authored one would:
+              // an unbounded task is how a loop spends without limit.
+              budget: { max_model_cost: options.defaultTaskBudgetMinor },
               queue: true,
               nowMs: nowMs(),
             });
@@ -1037,7 +1068,12 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
       await withTransaction(pool, async (tx) => {
         const { tenantId, taskId, attemptId } = input.task;
         const [task] = await tx
-          .select({ title: tables.tasks.title, createdBy: tables.tasks.createdBy })
+          .select({
+            title: tables.tasks.title,
+            goal: tables.tasks.goal,
+            createdBy: tables.tasks.createdBy,
+            allowedCapabilities: tables.tasks.allowedCapabilities,
+          })
           .from(tables.tasks)
           .where(and(eq(tables.tasks.tenantId, tenantId), eq(tables.tasks.id, taskId)))
           .limit(1);
@@ -1056,6 +1092,29 @@ export function createDbTurnStore(options: DbTurnStoreOptions): TurnStore {
           .where(eq(tables.agentInstances.id, input.task.agentInstanceId));
 
         if (task !== undefined) {
+          // What this task leaves behind. Written in the same transaction as the completion, so a
+          // task cannot be finished while its memory is lost — and a memory cannot exist for a
+          // task that never finished.
+          await rememberFinishedTask(tx, {
+            tenantId,
+            taskId,
+            agentInstanceId: input.task.agentInstanceId,
+            title: task.title,
+            goal: task.goal,
+            status: input.status,
+            answer: typeof input.result['summary'] === 'string' ? input.result['summary'] : '',
+            verification:
+              typeof input.result['verification_id'] === 'string'
+                ? {
+                    conclusion: input.verdict,
+                    reason:
+                      typeof input.result['reasons'] === 'string' ? input.result['reasons'] : null,
+                  }
+                : null,
+            capabilityNames: listOf(task.allowedCapabilities),
+            nowMs: nowMs(),
+          });
+
           await reportToCreator(tx, tenantId, {
             taskId,
             title: task.title,

@@ -823,6 +823,136 @@ export const taskDependencies = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Schedules: the world acting on its own (§8.4, §12.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * A schedule is a stored intention to create work at a time, not a timer in a process.
+ *
+ * It lives in the database for three reasons. A restart must not lose it. Two workers must
+ * not both fire it. And "why did this task exist" must be answerable from the row that
+ * created it — which the `schedule_id` on the task and the `last_task_id` here provide in
+ * both directions.
+ *
+ * `decidesModelCall` still governs: a schedule produces a *task*, and a task is a
+ * `task_assigned` trigger. Nothing here pokes an idle agent, so the "an idle agent must not
+ * call a model because time passed" guarantee survives scheduling.
+ */
+export const schedules = pgTable(
+  'schedules',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    slug: text('slug').notNull(),
+    title: text('title').notNull(),
+    /** What each firing asks for; becomes the task's goal verbatim. */
+    goal: text('goal').notNull(),
+    /** What "done" means for each firing; the task's completion criteria. */
+    completionCriteria: jsonb('completion_criteria')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    allowedRegions: jsonb('allowed_regions')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    allowedCapabilities: jsonb('allowed_capabilities')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** Five-field cron in `timezone`, or `null` when the schedule is interval-based. */
+    cron: text('cron'),
+    /** Minutes between firings when `cron` is null. */
+    intervalMinutes: integer('interval_minutes'),
+    /** IANA zone the cron is read in; the server's zone is never assumed (§22.4). */
+    timezone: text('timezone').notNull().default('UTC'),
+    /** When this row becomes eligible to fire; a schedule created for later stays quiet. */
+    startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }),
+    /** When it stops being eligible. Null means "until paused or exhausted". */
+    endsAt: timestamp('ends_at', { withTimezone: true, mode: 'date' }),
+    /** Ceiling per firing, in minor units. Null means the deployment default applies. */
+    budgetMinor: integer('budget_minor'),
+    /** Ceiling across one calendar day in `timezone`. Null means no daily ceiling. */
+    dailyBudgetMinor: integer('daily_budget_minor'),
+    /**
+     * What to do when the previous firing's task is still unfinished.
+     * `skip` (default) is the safe choice: a backlog must not become a burst.
+     */
+    overlapPolicy: text('overlap_policy').notNull().default('skip'),
+    /** After a missed window, fire once (`catch_up_once`) or not at all (`none`, default). */
+    catchUp: text('catch_up').notNull().default('none'),
+    /** Random spread added to each firing, so a hundred schedules do not land on one tick. */
+    jitterSeconds: integer('jitter_seconds').notNull().default(0),
+    status: text('status').notNull().default('active'),
+    /** Why it is paused. A paused schedule without a reason is indistinguishable from a bug. */
+    pauseReason: text('pause_reason'),
+    pausedAt: timestamp('paused_at', { withTimezone: true, mode: 'date' }),
+    pausedBy: text('paused_by'),
+    /** Firings still allowed; null means unlimited. Reaching zero ends the schedule. */
+    remainingRuns: integer('remaining_runs'),
+    /** The instant the next firing is due, jitter included. Null means "not scheduled". */
+    nextRunAt: timestamp('next_run_at', { withTimezone: true, mode: 'date' }),
+    lastRunAt: timestamp('last_run_at', { withTimezone: true, mode: 'date' }),
+    /** The task the last firing created; the audit trail from a firing back to its row. */
+    lastTaskId: text('last_task_id'),
+    /** Outcome of the last firing, including a refusal. */
+    lastOutcome: text('last_outcome'),
+    runCount: integer('run_count').notNull().default(0),
+    createdBy: text('created_by').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    version: version(),
+  },
+  (t) => [
+    uniqueIndex('schedules_slug_uq').on(t.tenantId, t.slug),
+    // The worker reads exactly this: the soonest due row of an active schedule.
+    index('schedules_due_idx').on(t.tenantId, t.status, t.nextRunAt),
+    check('schedules_status_ck', sql`${t.status} in ('active','paused','ended')`),
+    check('schedules_overlap_ck', sql`${t.overlapPolicy} in ('skip','queue_one','allow')`),
+    check('schedules_catch_up_ck', sql`${t.catchUp} in ('none','catch_up_once')`),
+    // Exactly one clock: a schedule with both or neither could never be evaluated.
+    check(
+      'schedules_clock_ck',
+      sql`(${t.cron} is not null and ${t.intervalMinutes} is null)
+          or (${t.cron} is null and ${t.intervalMinutes} is not null)`,
+    ),
+    check(
+      'schedules_interval_ck',
+      sql`${t.intervalMinutes} is null or ${t.intervalMinutes} between 1 and 10080`,
+    ),
+    check(
+      'schedules_budget_ck',
+      sql`(${t.budgetMinor} is null or ${t.budgetMinor} >= 0)
+          and (${t.dailyBudgetMinor} is null or ${t.dailyBudgetMinor} >= 0)`,
+    ),
+    check('schedules_remaining_ck', sql`${t.remainingRuns} is null or ${t.remainingRuns} >= 0`),
+    check('schedules_pause_ck', sql`${t.status} <> 'paused' or ${t.pauseReason} is not null`),
+  ],
+);
+
+/** One row per firing attempt, so "what did this schedule do" is answerable without inference. */
+export const scheduleRuns = pgTable(
+  'schedule_runs',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    scheduleId: text('schedule_id').notNull(),
+    /** The due instant this run answers for; unique per schedule, which is what makes a firing idempotent. */
+    dueAt: timestamp('due_at', { withTimezone: true, mode: 'date' }).notNull(),
+    firedAt: timestamp('fired_at', { withTimezone: true, mode: 'date' }).notNull(),
+    outcome: text('outcome').notNull(),
+    detail: text('detail'),
+    taskId: text('task_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('schedule_runs_due_uq').on(t.scheduleId, t.dueAt),
+    index('schedule_runs_schedule_idx').on(t.tenantId, t.scheduleId, t.firedAt),
+    check(
+      'schedule_runs_outcome_ck',
+      sql`${t.outcome} in ('created','skipped_overlap','skipped_daily_budget','skipped_missed','skipped_no_region','refused','failed')`,
+    ),
+  ],
+);
+
 /** Messages to a running agent, classified as query/suggestion/change/control/new (§8.5). */
 export const taskInbox = pgTable(
   'task_inbox',
@@ -1526,6 +1656,108 @@ export const notifications = pgTable(
   (t) => [index('notifications_recipient_idx').on(t.tenantId, t.recipientPrincipalId, t.readAt)],
 );
 
+/**
+ * Quiet hours per recipient (§22.4, §49 approval-communication).
+ *
+ * One row per (tenant, recipient) rather than a column on the notification: a message sent during
+ * quiet hours must still be *stored* and marked suppressed, so the fact that it existed is not
+ * lost, while nothing is delivered. The hours are local to `timezone`, which is why the zone is
+ * part of the row — the server's zone is never assumed.
+ */
+export const quietHours = pgTable(
+  'quiet_hours',
+  {
+    tenantId: text('tenant_id').notNull(),
+    recipientPrincipalId: text('recipient_principal_id').notNull(),
+    /** Local hour [start, end); both null means no quiet hours at all. */
+    startHour: integer('start_hour'),
+    endHour: integer('end_hour'),
+    timezone: text('timezone').notNull().default('UTC'),
+    updatedAt: updatedAt(),
+    version: version(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.recipientPrincipalId] }),
+    check(
+      'quiet_hours_range_ck',
+      sql`(${t.startHour} is null and ${t.endHour} is null)
+          or (${t.startHour} between 0 and 23 and ${t.endHour} between 0 and 23)`,
+    ),
+  ],
+);
+
+/**
+ * A request to replay a task or an event range (§15.2).
+ *
+ * The row is the request, not the result: replaying is an expensive, possibly side-effecting act
+ * that a separate runner performs. Storing the request with its scope and the reference it reads
+ * from is what makes "was this already replayed" answerable, and what stops a retried model call
+ * from creating a second replay for the same range.
+ */
+export const replayRequests = pgTable(
+  'replay_requests',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    /** `task` or `events`; a replay names exactly one of them. */
+    scope: text('scope').notNull(),
+    taskId: text('task_id'),
+    fromGlobalSeq: bigint('from_global_seq', { mode: 'number' }),
+    toGlobalSeq: bigint('to_global_seq', { mode: 'number' }),
+    /** What the replay is being compared against, so the comparison has a target. */
+    reference: text('reference'),
+    reason: text('reason'),
+    status: text('status').notNull().default('requested'),
+    requestedBy: text('requested_by').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true, mode: 'date' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('replay_requests_task_idx').on(t.tenantId, t.taskId),
+    check('replay_requests_scope_ck', sql`${t.scope} in ('task','events')`),
+    check(
+      'replay_requests_status_ck',
+      sql`${t.status} in ('requested','running','completed','failed')`,
+    ),
+    check(
+      'replay_requests_target_ck',
+      sql`(${t.scope} = 'task' and ${t.taskId} is not null)
+          or (${t.scope} = 'events' and ${t.fromGlobalSeq} is not null and ${t.toGlobalSeq} is not null
+              and ${t.toGlobalSeq} >= ${t.fromGlobalSeq})`,
+    ),
+  ],
+);
+
+/**
+ * A recorded regression-test run against an optimisation proposal (§49.18).
+ *
+ * The row records a verdict, not an execution: the region states which test it replayed and what
+ * came back. That is deliberate — a region that could mark its own change "passing" without the
+ * runner having run anything would make the anti-recurrence requirement decorative.
+ */
+export const regressionRuns = pgTable(
+  'regression_runs',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull(),
+    proposalId: text('proposal_id').notNull(),
+    testName: text('test_name').notNull(),
+    verdict: text('verdict').notNull(),
+    detail: text('detail'),
+    /** The samples this run replayed; a verdict without samples proves nothing. */
+    sampleTaskIds: jsonb('sample_task_ids')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    recordedBy: text('recorded_by').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true, mode: 'date' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('regression_runs_proposal_idx').on(t.tenantId, t.proposalId, t.recordedAt),
+    check('regression_runs_verdict_ck', sql`${t.verdict} in ('pass','fail','inconclusive')`),
+  ],
+);
+
 /** Every user intervention is auditable, including a global stop (§47.10). */
 export const userInterventions = pgTable(
   'user_interventions',
@@ -1556,8 +1788,7 @@ export const userInterventions = pgTable(
 );
 
 /**
- * Global stop flag (§4.10, §47.10). One row per tenant; readers treat a missing row as
- * "not stopped". A stop is data, not a cached boolean, so a restart cannot lose it.
+ * Global stop flag (§4.10, §47.10). One row per tenant; readers treat a missing row as * "not stopped". A stop is data, not a cached boolean, so a restart cannot lose it.
  */
 export const globalControls = pgTable('global_controls', {
   tenantId: text('tenant_id').primaryKey(),

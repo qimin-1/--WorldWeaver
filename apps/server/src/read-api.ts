@@ -12,7 +12,7 @@
  */
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import type { Pool } from 'pg';
 
 import {
@@ -92,11 +92,15 @@ import { listObservations, listCandidates, readTwin } from '@world-harness/obser
 import { listPolicyDecisions } from '@world-harness/policies';
 import {
   admitTask,
+  canTransitionTask,
   completeTask,
+  createTask,
   recordTaskProgress,
   scheduleRetry,
   startTask,
   type CompletionStatus,
+  type TaskBudget,
+  type TaskStatus,
 } from '@world-harness/tasks';
 import {
   advanceMigration,
@@ -112,6 +116,7 @@ import {
   type MigrationStage,
 } from '@world-harness/regions';
 import { assertDocument, schemaFor, schemaNames, type SchemaName } from '@world-harness/schemas';
+import { CENTRE_CAPABILITY_NAMES } from './agent-runtime/executors.js';
 import {
   listVerifications,
   getVerification,
@@ -567,9 +572,26 @@ export function registerReadApi(ctx: ReadApiContext): void {
     }
   });
 
+  /**
+   * Put a task back in the queue.
+   *
+   * Two different things used to be one button, and only one of them worked. `scheduleRetry` moves
+   * the *same* row to `retry_wait`, which the state machine allows from `running` and
+   * `waiting_tool` only — an in-flight attempt that hit a transient failure. A `blocked`, `failed`
+   * or `cancelled` task is terminal as far as that row is concerned, so the request was refused
+   * with "illegal task transition" and the console button could never succeed.
+   *
+   * A rerun is the honest operation for those: a new task built from the original spec, carrying
+   * the original goal, region grant, capability grant, criteria and budget, queued immediately. The
+   * old row is left exactly as it is — its evidence and its failure stay on record, and nothing
+   * about the past is rewritten.
+   *
+   * `result_unknown` is refused in both paths: an external side effect may already have happened,
+   * and reconciliation is the only legal next step (§6.5).
+   */
   app.post<{
     Params: { id: string };
-    Body: { reason?: string; retry_after_ms?: number };
+    Body: { reason?: string; retry_after_ms?: number; mode?: 'retry' | 'rerun' };
   }>('/api/v1/tasks/:id/retry', async (request, reply) => {
     try {
       const identity = await user(request);
@@ -577,17 +599,83 @@ export function registerReadApi(ctx: ReadApiContext): void {
       if (request.body?.reason === undefined) {
         throw new ProtocolError('VALIDATION_FAILED', 'reason is required');
       }
-      await withTransaction(pool, async (_tx, client) =>
-        scheduleRetry(createTx(client), {
+      const reason = request.body.reason;
+
+      const outcome = await withTransaction(pool, async (_tx, client) => {
+        const tx = createTx(client);
+        const rows = await tx
+          .select()
+          .from(tables.tasks)
+          .where(
+            and(
+              eq(tables.tasks.tenantId, identity.tenantId),
+              eq(tables.tasks.id, request.params.id),
+            ),
+          );
+        const task = rows[0];
+        if (task === undefined) {
+          throw new ProtocolError('VALIDATION_FAILED', 'task does not exist');
+        }
+        const status = task.status as TaskStatus;
+        if (status === 'result_unknown') {
+          throw new ProtocolError(
+            'VALIDATION_FAILED',
+            'result_unknown cannot be retried: reconcile the operation first',
+          );
+        }
+
+        // An in-flight attempt that failed transiently: move this row, keep its attempt history.
+        if (canTransitionTask(status, 'retry_wait')) {
+          await scheduleRetry(tx, {
+            tenantId: identity.tenantId,
+            taskId: request.params.id,
+            reason,
+            ...(request.body?.retry_after_ms === undefined
+              ? {}
+              : { retryAfterMs: request.body.retry_after_ms }),
+          });
+          return { retry_scheduled: true as const, rerun_task_id: null };
+        }
+
+        // Terminal or blocked: a fresh task from the same row.
+        //
+        // The columns are the source of truth, not the stored spec. The spec is a snapshot of what
+        // was submitted, and on older rows it is not even populated — the blocked task this was
+        // first tried on has `spec = {}`, so reading `goal` from it produced "goal must not be
+        // empty". Priority and budget have the same problem: they can be changed after submission.
+        //
+        // Only `completion_criteria` and `data_scope` have no column of their own. A criterion is
+        // mandatory (§4.4), so a row that never recorded one cannot be rerun — inventing a
+        // criterion would be fabricating a requirement the operator never set. Say so plainly
+        // instead of letting `createTask` answer with a generic validation error.
+        const spec = task.spec as {
+          completion_criteria?: string[];
+          data_scope?: Record<string, unknown>;
+        };
+        if (!Array.isArray(spec.completion_criteria) || spec.completion_criteria.length === 0) {
+          throw new ProtocolError(
+            'VALIDATION_FAILED',
+            'this task recorded no completion criterion, so it cannot be rerun: create a new task',
+          );
+        }
+        const rerun = await createTask(tx, {
           tenantId: identity.tenantId,
-          taskId: request.params.id,
-          reason: request.body.reason!,
-          ...(request.body.retry_after_ms === undefined
-            ? {}
-            : { retryAfterMs: request.body.retry_after_ms }),
-        }),
-      );
-      return { retry_scheduled: true };
+          title: task.title,
+          goal: task.goal,
+          createdBy: identity.userId,
+          allowedRegions: (task.allowedRegions as string[] | null) ?? [],
+          allowedCapabilities: (task.allowedCapabilities as string[] | null) ?? [],
+          completionCriteria: spec.completion_criteria ?? [],
+          budget: (task.budget as TaskBudget | null) ?? { max_model_cost: 100 },
+          priority: task.priority,
+          ...(spec.data_scope === undefined ? {} : { dataScope: spec.data_scope }),
+          queue: true,
+          nowMs: Date.now(),
+        });
+        return { retry_scheduled: false as const, rerun_task_id: rerun.taskId };
+      });
+
+      return outcome;
     } catch (err) {
       return fail(reply, err);
     }
@@ -1704,12 +1792,31 @@ export function registerReadApi(ctx: ReadApiContext): void {
   // -------------------------------------------------------------------------
   app.get('/api/v1/regions/templates', async (request, reply) => {
     try {
-      await user(request);
+      const identity = await user(request);
       const retained = new Set(RETAINED_REGION_TEMPLATES.map((template) => template.template_id));
+      // Which of a template's capabilities this deployment can actually run. Without this the
+      // console shows a region as fully equipped when most of its tools are declared and nobody
+      // implements them — the exact gap that made 94 names and 2 executors look like one list.
+      const implemented = new Set(CENTRE_CAPABILITY_NAMES);
+      const catalogue = await db
+        .select({ name: tables.capabilities.name })
+        .from(tables.capabilities)
+        .where(eq(tables.capabilities.tenantId, identity.tenantId));
+      const registered = new Set(catalogue.map((row) => row.name));
       return {
         templates: REGION_TEMPLATES.map((template) => ({
           ...template,
           scope: retained.has(template.template_id) ? 'legacy-retained' : 'current',
+          capabilities_detail: template.capabilities.map((name) => ({
+            name,
+            /** Implemented by this centre and registered for this tenant: an agent can be given it. */
+            usable: implemented.has(name) && registered.has(name),
+            /** Declared in the catalogue but with no executor here: a tool that would always fail. */
+            registered_only: !implemented.has(name) && registered.has(name),
+          })),
+          usable_capability_count: template.capabilities.filter(
+            (name) => implemented.has(name) && registered.has(name),
+          ).length,
         })),
         current_template_count: CURRENT_REGION_TEMPLATES.length,
         retained_template_count: RETAINED_REGION_TEMPLATES.length,

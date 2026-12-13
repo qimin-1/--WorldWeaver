@@ -9,7 +9,13 @@
  */
 
 import type { ChatMessage, ModelGateway } from '@world-harness/models';
-import type { AgentStatus, CapabilityEntry, RegionEntry, StopReason } from '@world-harness/agents';
+import type {
+  AgentStatus,
+  CapabilityEntry,
+  MemoryCandidate,
+  RegionEntry,
+  StopReason,
+} from '@world-harness/agents';
 import type { PresenceSession } from '@world-harness/regions';
 import type { OperationEvidenceRow, OperationVerdict } from '@world-harness/kernel';
 import type {
@@ -27,6 +33,15 @@ export interface ModelRoute {
   readonly providerSlug: string;
   /** Highest sensitivity this route may carry (§9.2). */
   readonly maxSensitivity: Sensitivity;
+  /**
+   * The model's real window, as the provider declared it.
+   *
+   * Carried on the route because the prompt budget has to be derived from the engine serving the
+   * turn, not from a constant: a flat character cap is either too tight for a large-window model
+   * (the turn is refused for no reason) or too loose for a small one (the provider rejects it).
+   */
+  readonly maxContextTokens: number | null;
+  readonly maxOutputTokens: number | null;
 }
 
 export interface RoleInput {
@@ -59,6 +74,13 @@ export interface ConversationContext {
   readonly regions: readonly RegionEntry[];
   /** The capabilities a task can be given here: implemented by the centre and registered. */
   readonly capabilities: readonly CapabilityEntry[];
+  /**
+   * What the agent is allowed to remember, already filtered by scope and sensitivity (§16.6).
+   *
+   * A conversation turn reads only its own `agent` memories — never a task's, and never another
+   * agent's. An empty list is a real answer, not a gap.
+   */
+  readonly memories: readonly MemoryCandidate[];
 }
 
 export interface TaskContext {
@@ -73,6 +95,8 @@ export interface TaskContext {
   readonly route: ModelRoute;
   /** The regions the task may be run in, as they are now. */
   readonly regions: readonly RegionEntry[];
+  /** The task's own memories plus the agent's, scoped before ranking (§16.6). */
+  readonly memories: readonly MemoryCandidate[];
 }
 
 /** What the runtime needs to know about an agent and, for a task turn, its task. */
@@ -142,6 +166,14 @@ export interface TurnStore {
   loadTask(task: ClaimedTask): Promise<TaskContext>;
   /** Asked before every model call and every tool call (§4.10, §47.10). */
   shouldStop(scope: TurnScope): Promise<StopReason | null>;
+  /**
+   * Remaining model budget for the running task, from the persisted counters.
+   *
+   * `null` means unlimited (a conversation turn, or a task created without a ceiling). A ceiling
+   * must survive a restart and be seen identically by two workers, so it is read from the
+   * database rather than held in memory (§9.3).
+   */
+  remainingBudget(scope: TurnScope): Promise<number | null>;
 
   // --- writing during a turn -----------------------------------------------
   /** Move an agent to a status along a legal route. Resolves `false` when there is none. */

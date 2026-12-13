@@ -15,6 +15,7 @@ import { Pool } from 'pg';
 import type { FastifyInstance } from 'fastify';
 
 import { newId } from '@world-harness/protocol';
+import { BUILTIN_CAPABILITIES } from '@world-harness/capabilities';
 import {
   cleanTenant,
   createDb,
@@ -205,7 +206,9 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
       url: '/api/v1/capabilities',
       headers: { cookie },
     });
-    expect(capabilities.json<{ capabilities: unknown[] }>().capabilities).toHaveLength(11);
+    expect(capabilities.json<{ capabilities: unknown[] }>().capabilities).toHaveLength(
+      BUILTIN_CAPABILITIES.length,
+    );
 
     const usage = await app.inject({
       method: 'GET',
@@ -1477,5 +1480,173 @@ describe.skipIf(!hasTestDatabase)('§29.2 API groups', () => {
       .from(tables.regions)
       .where(eq(tables.regions.id, regionId));
     expect(afterConflict!.displayName).toBe('Configured region');
+  });
+
+  /**
+   * Requeueing a stopped task.
+   *
+   * The bug this pins down: the console offered "重新排队" on a `blocked` task, the request reached
+   * `scheduleRetry`, and the state machine refused `blocked → retry_wait`. The button could not
+   * succeed for the one status it was shown on. The endpoint now picks the legal operation from
+   * the current status, and a rerun must leave the original row untouched.
+   */
+  describe('requeueing a task', () => {
+    /**
+     * Seed a task the way the real rows look.
+     *
+     * The columns carry the goal, the grants and the priority; the spec is a snapshot. `emptySpec`
+     * reproduces the older rows whose spec is literally `{}` — the first production rerun attempt
+     * read `goal` from there and failed with "goal must not be empty".
+     */
+    async function seedTask(
+      status: string,
+      overrides: { priority?: number; budget?: number; emptySpec?: boolean } = {},
+    ): Promise<string> {
+      const id = newId();
+      await db.insert(tables.tasks).values({
+        id,
+        tenantId,
+        title: 'Rerun candidate',
+        goal: 'read the metrics and report',
+        createdBy: 'user-1',
+        spec:
+          overrides.emptySpec === true
+            ? {}
+            : {
+                task_spec_version: 1,
+                task_id: id,
+                tenant_id: tenantId,
+                title: 'Rerun candidate',
+                goal: 'read the metrics and report',
+                created_by: 'user-1',
+                allowed_regions: [regionId],
+                allowed_capabilities: ['server.metrics.read.v1'],
+                completion_criteria: ['metrics reported'],
+                budget: { max_model_cost: 42 },
+              },
+        allowedRegions: [regionId],
+        allowedCapabilities: ['server.metrics.read.v1'],
+        status,
+        budget: { max_model_cost: overrides.budget ?? 42 },
+        spentModelMinor: 0,
+        priority: overrides.priority ?? 3,
+      });
+      return id;
+    }
+
+    it('reruns a blocked task as a new queued task and leaves the original alone', async () => {
+      const cookie = await login();
+      const id = await seedTask('blocked', { priority: 7, budget: 99 });
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/tasks/${id}/retry`,
+        headers: { cookie },
+        payload: { reason: 'operator asked for a rerun' },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      const body = response.json<{ retry_scheduled: boolean; rerun_task_id: string | null }>();
+      expect(body.retry_scheduled).toBe(false);
+      expect(body.rerun_task_id).not.toBeNull();
+
+      const [original] = await db.select().from(tables.tasks).where(eq(tables.tasks.id, id));
+      expect(original!.status).toBe('blocked');
+
+      const [rerun] = await db
+        .select()
+        .from(tables.tasks)
+        .where(eq(tables.tasks.id, body.rerun_task_id!));
+      expect(rerun!.status).toBe('queued');
+      expect(rerun!.title).toBe('Rerun candidate');
+      expect(rerun!.goal).toBe('read the metrics and report');
+      // The row, not the submitted spec: priority and budget may have been changed since.
+      expect(rerun!.priority).toBe(7);
+      expect(rerun!.budget).toEqual({ max_model_cost: 99 });
+      expect(rerun!.allowedRegions).toEqual([regionId]);
+      expect(rerun!.allowedCapabilities).toEqual(['server.metrics.read.v1']);
+    });
+
+    it('refuses an older row that recorded no completion criterion', async () => {
+      const cookie = await login();
+      const id = await seedTask('blocked', { emptySpec: true });
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/tasks/${id}/retry`,
+        headers: { cookie },
+        payload: { reason: 'operator asked for a rerun' },
+      });
+      // A criterion is mandatory (§4.4). Inventing one would fabricate a requirement the operator
+      // never set, so the honest answer is a refusal that says why.
+      expect(response.statusCode).toBe(400);
+      expect(response.json<{ error: { message: string } }>().error.message).toMatch(
+        /completion criterion/,
+      );
+      const all = await db.select().from(tables.tasks).where(eq(tables.tasks.tenantId, tenantId));
+      expect(all).toHaveLength(1);
+    });
+
+    it('tells the detail view why a rerun is not offered', async () => {
+      const cookie = await login();
+      const withCriteria = await seedTask('blocked');
+      const without = await seedTask('blocked', { emptySpec: true });
+
+      const ok = await app.inject({
+        method: 'GET',
+        url: `/api/v1/tasks/${withCriteria}`,
+        headers: { cookie },
+      });
+      expect(
+        ok.json<{ task: { rerun_blocked_reason: string | null } }>().task.rerun_blocked_reason,
+      ).toBeNull();
+
+      const refused = await app.inject({
+        method: 'GET',
+        url: `/api/v1/tasks/${without}`,
+        headers: { cookie },
+      });
+      expect(
+        refused.json<{ task: { rerun_blocked_reason: string | null } }>().task.rerun_blocked_reason,
+      ).toMatch(/完成标准/);
+    });
+
+    it('moves an in-flight task to retry_wait instead of cloning it', async () => {
+      const cookie = await login();
+      const id = await seedTask('running');
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/tasks/${id}/retry`,
+        headers: { cookie },
+        payload: { reason: 'transient provider failure' },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json<{ retry_scheduled: boolean; rerun_task_id: string | null }>()).toEqual({
+        retry_scheduled: true,
+        rerun_task_id: null,
+      });
+
+      const [row] = await db.select().from(tables.tasks).where(eq(tables.tasks.id, id));
+      expect(row!.status).toBe('retry_wait');
+      const all = await db.select().from(tables.tasks).where(eq(tables.tasks.tenantId, tenantId));
+      expect(all).toHaveLength(1);
+    });
+
+    it('refuses result_unknown, because only reconciliation is legal there', async () => {
+      const cookie = await login();
+      const id = await seedTask('result_unknown');
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/tasks/${id}/retry`,
+        headers: { cookie },
+        payload: { reason: 'try again' },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+
+      const [row] = await db.select().from(tables.tasks).where(eq(tables.tasks.id, id));
+      expect(row!.status).toBe('result_unknown');
+    });
   });
 });

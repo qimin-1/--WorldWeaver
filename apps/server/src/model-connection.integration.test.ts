@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { cleanTenant, createDb, tables, type Db } from '@world-harness/events';
@@ -209,6 +209,152 @@ describe.skipIf(!hasTestDatabase)('model API connection (§9, §23.1)', () => {
     expect(usage).toHaveLength(1);
   });
 
+  /**
+   * A price the operator states is what makes a cost real (§9.4, §9.6).
+   *
+   * Without one the gateway reports `null`, the ledger marks the row unknown and a task budget
+   * cannot gate anything — the deployment's first 105 calls all cost zero for that reason. So the
+   * price has to survive the whole path: accepted by the route, stored on the provider, returned
+   * to the console, and used by the runtime that resolves the route on a later call.
+   */
+  it('stores a stated price on the provider and bills the next call with it', async () => {
+    const connected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'priced-provider',
+        display_name: 'Priced provider',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        api_key: apiKey,
+        max_sensitivity: 'internal',
+        price_per_1k_input: 200,
+        price_per_1k_output: 800,
+      },
+    });
+    expect(connected.statusCode, connected.body).toBe(201);
+    expect(connected.json().provider).toMatchObject({
+      slug: 'priced-provider',
+      price_per_1k_input: 200,
+      price_per_1k_output: 800,
+    });
+
+    const [stored] = await db
+      .select()
+      .from(tables.modelProviders)
+      .where(
+        and(
+          eq(tables.modelProviders.tenantId, tenantId),
+          eq(tables.modelProviders.slug, 'priced-provider'),
+        ),
+      );
+    expect(stored?.capabilities).toMatchObject({
+      pricePer1kInput: 200,
+      pricePer1kOutput: 800,
+    });
+
+    // The probe reads the same stored prices, so a health check and a chat price identically.
+    const probe = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers/priced-provider/test',
+      headers: { cookie },
+    });
+    expect(probe.statusCode, probe.body).toBe(200);
+    expect(probe.json().provider).toMatchObject({
+      price_per_1k_input: 200,
+      price_per_1k_output: 800,
+    });
+
+    const sent = await app.inject({
+      method: 'POST',
+      url: `/api/v1/agents/${agentId}/messages`,
+      headers: { cookie },
+      payload: { message: 'status?', kind: 'query' },
+    });
+    expect(sent.statusCode, sent.body).toBe(200);
+    const [latest] = await db
+      .select()
+      .from(tables.usageLedger)
+      .where(eq(tables.usageLedger.tenantId, tenantId))
+      .orderBy(desc(tables.usageLedger.createdAt))
+      .limit(1);
+    // 3 input tokens at 200/1000 + 4 output tokens at 800/1000 = 0.6 + 3.2 = 3.8 minor units,
+    // stored as an integer column and therefore rounded up to 4. Money is never fractional
+    // (§40.1); a sub-unit charge has to land somewhere, and rounding up is what keeps a budget
+    // from being slowly exceeded by rounding down.
+    expect(latest?.inputTokens).toBe(3);
+    expect(latest?.outputTokens).toBe(4);
+    expect(Number(latest?.costMinor)).toBe(4);
+  });
+
+  it('refuses a half-stated price and a price that is not a number of minor units', async () => {
+    const half = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'half-priced',
+        display_name: 'Half priced',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        api_key: apiKey,
+        max_sensitivity: 'internal',
+        price_per_1k_input: 200,
+      },
+    });
+    expect(half.statusCode).toBe(400);
+    expect(half.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+    expect(half.body).toContain('must be given together');
+
+    const negative = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'negative-priced',
+        display_name: 'Negative priced',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        api_key: apiKey,
+        max_sensitivity: 'internal',
+        price_per_1k_input: -1,
+        price_per_1k_output: 800,
+      },
+    });
+    expect(negative.statusCode).toBe(400);
+    expect(negative.body).toContain('pricePer1kInput');
+
+    // Neither was created, so neither can be routed to later.
+    const rows = await db
+      .select({ slug: tables.modelProviders.slug })
+      .from(tables.modelProviders)
+      .where(eq(tables.modelProviders.tenantId, tenantId));
+    expect(rows.map((row) => row.slug)).not.toContain('half-priced');
+    expect(rows.map((row) => row.slug)).not.toContain('negative-priced');
+  });
+
+  it('leaves a provider without a stated price honestly unknown', async () => {
+    const connected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'unpriced-provider',
+        display_name: 'Unpriced provider',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        api_key: apiKey,
+        max_sensitivity: 'internal',
+      },
+    });
+    expect(connected.statusCode, connected.body).toBe(201);
+    expect(connected.json().provider).toMatchObject({
+      price_per_1k_input: null,
+      price_per_1k_output: null,
+    });
+  });
+
   it('keeps the legacy profile alias and refuses to call a disabled provider', async () => {
     const profiles = await db
       .select()
@@ -218,12 +364,23 @@ describe.skipIf(!hasTestDatabase)('model API connection (§9, §23.1)', () => {
       expect.arrayContaining(['default', 'dev-profile']),
     );
 
-    const disabled = await app.inject({
-      method: 'POST',
-      url: '/api/v1/models/providers/mock-provider/disable',
-      headers: { cookie },
-    });
-    expect(disabled.statusCode, disabled.body).toBe(200);
+    // Every provider this file connected, disabled, so the next message has nowhere to go. The
+    // profile points at whichever provider was connected last, and disabling only one of them
+    // would leave a working route behind — which is exactly the bug an earlier version of this
+    // test hid by depending on test order.
+    const all = await db
+      .select({ slug: tables.modelProviders.slug })
+      .from(tables.modelProviders)
+      .where(eq(tables.modelProviders.tenantId, tenantId));
+    expect(all.length).toBeGreaterThan(0);
+    for (const provider of all) {
+      const disabled = await app.inject({
+        method: 'POST',
+        url: `/api/v1/models/providers/${provider.slug}/disable`,
+        headers: { cookie },
+      });
+      expect(disabled.statusCode, disabled.body).toBe(200);
+    }
 
     const sent = await app.inject({
       method: 'POST',
@@ -234,5 +391,107 @@ describe.skipIf(!hasTestDatabase)('model API connection (§9, §23.1)', () => {
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json()).toMatchObject({ model_error: { code: 'PROVIDER_UNHEALTHY' } });
     expect(sent.json()).not.toHaveProperty('reply');
+  });
+
+  /**
+   * Several models behind one provider.
+   *
+   * A relay fronts more than one model but a connection used to record only the single model the
+   * operator typed: the rest were invisible to the console and refused by the router as unknown.
+   * The provider now stores the whole list, and a profile can be routed to any of them.
+   */
+  it('records every model the provider serves and routes a profile to any of them', async () => {
+    const connected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'multi-model-provider',
+        display_name: 'Multi model provider',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        models: ['mock-model', 'mock-large', 'mock-fast', 'mock-model'],
+        api_key: apiKey,
+        max_sensitivity: 'internal',
+        max_context_tokens: 1_000_000,
+        max_output_tokens: 110_000,
+      },
+    });
+    expect(connected.statusCode, connected.body).toBe(201);
+    expect(connected.json()).toMatchObject({
+      provider: {
+        // Duplicates collapse, order is preserved, the routed model is present.
+        models: ['mock-model', 'mock-large', 'mock-fast'],
+        max_context_tokens: 1_000_000,
+        max_output_tokens: 110_000,
+      },
+    });
+
+    const switched = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/profiles/default/model',
+      headers: { cookie },
+      payload: { provider_slug: 'multi-model-provider', model: 'mock-large' },
+    });
+    expect(switched.statusCode, switched.body).toBe(200);
+    expect(switched.json()).toMatchObject({
+      profile: { primary: { provider_slug: 'multi-model-provider', model: 'mock-large' } },
+    });
+
+    // A model the provider does not serve is refused here, not at the first call.
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/profiles/default/model',
+      headers: { cookie },
+      payload: { provider_slug: 'multi-model-provider', model: 'not-a-model' },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ error: { message: string } }>().error.message).toMatch(
+      /not one of the models/,
+    );
+
+    const [stored] = await db
+      .select()
+      .from(tables.modelProviders)
+      .where(
+        and(
+          eq(tables.modelProviders.tenantId, tenantId),
+          eq(tables.modelProviders.slug, 'multi-model-provider'),
+        ),
+      );
+    const capabilities = stored!.capabilities as Record<string, unknown>;
+    expect(capabilities['maxContextTokens']).toBe(1_000_000);
+    expect(capabilities['models']).toEqual(['mock-model', 'mock-large', 'mock-fast']);
+
+    // Clean up so the later "every provider disabled" test has one less route to walk.
+    await db
+      .delete(tables.modelProviders)
+      .where(
+        and(
+          eq(tables.modelProviders.tenantId, tenantId),
+          eq(tables.modelProviders.slug, 'multi-model-provider'),
+        ),
+      );
+  });
+
+  it('refuses an output cap that is not smaller than the window', async () => {
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/api/v1/models/providers',
+      headers: { cookie },
+      payload: {
+        slug: 'impossible-window',
+        display_name: 'Impossible window',
+        base_url: providerBaseUrl,
+        model: 'mock-model',
+        api_key: apiKey,
+        max_context_tokens: 8_000,
+        max_output_tokens: 8_000,
+      },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ error: { message: string } }>().error.message).toMatch(
+      /maxOutputTokens must be smaller than maxContextTokens/,
+    );
   });
 });

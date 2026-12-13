@@ -10,6 +10,7 @@ import LoginView from './components/LoginView.vue';
 import WorldView from './views/WorldView.vue';
 import AgentsView from './views/AgentsView.vue';
 import TasksView from './views/TasksView.vue';
+import SchedulesView from './views/SchedulesView.vue';
 import ApprovalsView from './views/ApprovalsView.vue';
 import RegionsView from './views/RegionsView.vue';
 import ModelsView from './views/ModelsView.vue';
@@ -30,6 +31,8 @@ const active = computed(() => {
       return AgentsView;
     case 'tasks':
       return TasksView;
+    case 'schedules':
+      return SchedulesView;
     case 'approvals':
       return ApprovalsView;
     case 'regions':

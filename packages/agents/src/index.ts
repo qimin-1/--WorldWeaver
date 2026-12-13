@@ -20,6 +20,8 @@ export {
 
 export {
   assembleContext,
+  CHARS_PER_TOKEN_FLOOR,
+  contextLimitsForWindow,
   DEFAULT_CONTEXT_LIMITS,
   type AssembleInput,
   type AssembledContext,

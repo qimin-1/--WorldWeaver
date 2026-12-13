@@ -17,11 +17,13 @@
  */
 
 import {
+  contextLimitsForWindow,
   conversationNote,
   regionsYouMayEnterNote,
   roleGuidance,
   runAgentTurn,
   type AssembleInput,
+  type ContextLimits,
   type TurnLimits,
   type TurnResult,
   type TurnInputSource,
@@ -52,7 +54,16 @@ import type { VerificationCheck } from '@world-harness/verification';
 export interface TurnDeps {
   readonly store: TurnStore;
   readonly ports: GatewayPorts;
-  readonly executors: (tenantId: string) => Promise<ReadonlyMap<string, CapabilityExecutorEntry>>;
+  /**
+   * The capabilities the centre can run for this turn.
+   *
+   * The principal is the turn's own — `agent:<instance id>` — because a record a capability writes
+   * must be attributable to the agent that asked for it, not to a generic system identity.
+   */
+  readonly executors: (
+    tenantId: string,
+    agentInstanceId: string,
+  ) => Promise<ReadonlyMap<string, CapabilityExecutorEntry>>;
   readonly limits: TurnLimits;
   /** Whether a second, independent model call judges each task answer. */
   readonly judge: boolean;
@@ -98,6 +109,24 @@ function languageOf(text: string): 'zh' | 'en' {
   return /[\u3400-\u9fff]/.test(text) ? 'zh' : 'en';
 }
 
+/**
+ * The prompt budget for a route, derived from the window the provider declared.
+ *
+ * Returns an empty object when the window is unknown, so the assembler keeps its own documented
+ * default rather than a number invented here.
+ */
+function contextLimitsFor(route: {
+  readonly maxContextTokens: number | null;
+  readonly maxOutputTokens: number | null;
+}): Partial<ContextLimits> {
+  return (
+    contextLimitsForWindow({
+      maxContextTokens: route.maxContextTokens,
+      maxOutputTokens: route.maxOutputTokens,
+    }) ?? {}
+  );
+}
+
 /** Run one turn and keep the agent's visible state and the usage ledger current as it goes. */
 async function drive(
   deps: TurnDeps,
@@ -121,10 +150,19 @@ async function drive(
     {
       gateway: route.gateway,
       toolkit: toolkit.kit,
-      limits: deps.limits,
+      // Take the lower of the configured ceiling and what the model declares: asking a model for
+      // more output than it can produce is a request the provider answers with an error.
+      limits: {
+        ...deps.limits,
+        maxOutputTokens:
+          route.maxOutputTokens === null
+            ? deps.limits.maxOutputTokens
+            : Math.min(deps.limits.maxOutputTokens, route.maxOutputTokens),
+      },
       model: route.model,
       tracePrefix,
       remainingMinor: null,
+      remainingBudget: () => deps.store.remainingBudget(scope),
       shouldStop: () => deps.store.shouldStop(scope),
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
       onEvent: async (event) => {
@@ -277,7 +315,13 @@ export async function runConversationTurn(
           notes: conversationNote({ regions: context.regions, capabilities: context.capabilities }),
           user_message: { kind: message.kind, body: message.body },
           history: context.history,
+          // What this agent already knows from its own past work. Scoped by the store before it
+          // gets here; the assembler filters again on sensitivity and drops expired rows.
+          memories: context.memories,
           max_sensitivity: context.route.maxSensitivity,
+          // The budget comes from the model serving this turn, not from a constant. A flat cap
+          // refused every turn of a long conversation against a model with a million-token window.
+          ...contextLimitsFor(context.route),
         }),
       );
     } catch (err) {
@@ -417,12 +461,16 @@ async function judgeAnswer(
           completion_criteria: context.task.completion_criteria,
           operations: facts,
           answer: result.finalText,
+          runtime: {
+            task_id: task.taskId,
+            region_names: context.regions.map((region) => region.display_name),
+          },
         }),
         maxOutputTokens: 300,
         timeoutMs: deps.limits.stepTimeoutMs,
         temperature: 0,
       },
-      budget: { remainingMinor: null, spentMinor: 0 },
+      budget: { remainingMinor: await deps.store.remainingBudget(scope), spentMinor: 0 },
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
     await deps.store.recordModelCall({
@@ -645,7 +693,7 @@ export async function runTaskTurn(deps: TurnDeps, task: ClaimedTask): Promise<Tu
       attemptId: task.attemptId,
       tracePrefix,
       regions: context.regions,
-      executors: await deps.executors(task.tenantId),
+      executors: await deps.executors(task.tenantId, task.agentInstanceId),
       ports: deps.ports,
       actions: deps.store.toolkitActions({ ...scope, attemptId: task.attemptId }),
     });
@@ -683,7 +731,12 @@ export async function runTaskTurn(deps: TurnDeps, task: ClaimedTask): Promise<Tu
           notes: regionsYouMayEnterNote(context.regions),
           user_message: { kind: 'new_task', body: 'Carry out the task above now.' },
           history: context.history,
+          // What this task and this agent already learned. This is the difference between a
+          // world that starts from nothing every time and one that accumulates experience.
+          memories: context.memories,
           max_sensitivity: context.route.maxSensitivity,
+          // Same derivation as the conversation turn: the engine serving this task sets the size.
+          ...contextLimitsFor(context.route),
         };
       },
     );

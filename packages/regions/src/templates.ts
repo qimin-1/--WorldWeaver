@@ -211,9 +211,11 @@ export const REGION_TEMPLATES: readonly RegionTemplate[] = [
   {
     template_id: 'phone',
     name: '手机区域',
-    objective: '当前仅通过通用节点协议和模拟节点验证手机区域；真实 App 与 ADB 为后续独立插件。',
+    objective:
+      '通过宿主机的只读 ADB 桥接读取已连接手机的电量与资源状态；短信、通知等数据源仍需逐项授权。',
     roles: ['phone_assistant', 'privacy_reviewer'],
     capabilities: [
+      'device.state.read.v1',
       'device.notification.read.v1',
       'device.status.read.v1',
       'device.sms.read.v1',

@@ -130,8 +130,21 @@ export interface ContextLimits {
 }
 
 /**
- * Defaults chosen to fit comfortably in a 32k-token window alongside tool schemas and
- * generation room. They are configuration, not constants of nature (§17.10).
+ * Conservative characters-per-token, used to turn a model's token window into a character budget.
+ *
+ * One character is charged as one token. For English that over-charges by about 4x, which only
+ * means the guard leaves room unused — harmless. For Chinese it is right, and for the rare
+ * character that costs two tokens it is the closest a character count can get. Erring the other
+ * way would let a request through that the provider then rejects, which is the failure this guard
+ * exists to prevent.
+ */
+export const CHARS_PER_TOKEN_FLOOR = 1;
+
+/**
+ * Defaults for a caller that does not know the model's window.
+ *
+ * Chosen to fit a 32k-token model alongside tool schemas and generation room (§17.10). When the
+ * window *is* known, `contextLimitsForWindow` derives a budget from it instead of using these.
  */
 export const DEFAULT_CONTEXT_LIMITS: ContextLimits = {
   maxMemories: 12,
@@ -141,6 +154,36 @@ export const DEFAULT_CONTEXT_LIMITS: ContextLimits = {
   maxHistoryMessages: 12,
   maxCharacters: 24_000,
 };
+
+/**
+ * The character budget implied by a model's real context window.
+ *
+ * The window is shared between input and output, so the output reservation comes off the top: a
+ * model that can read a million tokens but must be allowed to write a hundred thousand of them
+ * has nine hundred thousand left for the prompt. Returning `null` means the caller does not know
+ * the window and should keep the default.
+ *
+ * This is the number that made the console unusable: the runtime was refusing every turn in a
+ * 50-message conversation against a flat 24,000-character cap while the model could take a
+ * million tokens. A budget that ignores the model is not a safety limit, it is a broken one.
+ */
+export function contextLimitsForWindow(window: {
+  readonly maxContextTokens: number | null;
+  readonly maxOutputTokens: number | null;
+}): Partial<ContextLimits> | null {
+  const context = window.maxContextTokens;
+  if (context === null || !Number.isFinite(context) || context <= 0) return null;
+
+  // A window with no stated output cap gets a tenth of it, so a large prompt cannot leave the
+  // model no room to answer at all.
+  const reservedOutput =
+    window.maxOutputTokens !== null && Number.isFinite(window.maxOutputTokens)
+      ? Math.max(0, window.maxOutputTokens)
+      : Math.floor(context / 10);
+
+  const inputTokens = Math.max(0, context - reservedOutput);
+  return { maxCharacters: Math.floor(inputTokens * CHARS_PER_TOKEN_FLOOR) };
+}
 
 /** Version references for everything that went into the context (§8.6). */
 export interface ContextProvenance {

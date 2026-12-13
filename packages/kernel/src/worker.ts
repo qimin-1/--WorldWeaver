@@ -8,7 +8,8 @@
  *  - mark nodes offline after several missed heartbeats (§21.4);
  *  - expire approvals whose window closed (§30.3);
  *  - expire presence sessions past their TTL (§37.4);
- *  - report unknown operations and open approvals, so the daily check has real numbers.
+ *  - report unknown operations and open approvals, so the daily check has real numbers;
+ *  - fire the schedules that are due, which is what lets the world act without being asked (§12.7).
  *
  * The loop takes a `nowMs` function and a sink, which is what makes it testable without timers or
  * a network: a tick is a pure-ish function of database state plus the clock.
@@ -30,11 +31,12 @@ import { countOpenApprovals, expireApprovals } from '@world-harness/policies';
 import { expireElapsedSessions } from '@world-harness/regions';
 import { and, desc, eq } from 'drizzle-orm';
 import { ProtocolError, newId } from '@world-harness/protocol';
-import { admitTask, nextQueuedTaskId } from '@world-harness/tasks';
+import { admitTask, fireDueSchedules, nextQueuedTaskId } from '@world-harness/tasks';
 import type { Pool } from 'pg';
 
 import { raiseAlertsForDailyCheck } from './alerts.js';
 import { runDailyCheck, runWeeklyCheck } from './maintenance.js';
+import { raiseInspectorTasksForAlerts } from './proactive.js';
 
 export interface WorkerOptions {
   readonly db: Db;
@@ -44,6 +46,11 @@ export interface WorkerOptions {
   readonly staleNodeAfterMs?: number;
   readonly outboxBatchSize?: number;
   readonly artifactDir?: string;
+  /**
+   * Ceiling given to a firing whose schedule states none. Without it a scheduled task would be
+   * created unbounded, which is exactly the loop §9.6 exists to prevent.
+   */
+  readonly defaultTaskBudgetMinor?: number;
   readonly nowMs?: () => number;
 }
 
@@ -56,10 +63,17 @@ export interface TenantSweep {
   readonly open_approvals: number;
   /** New alert rows created this tick; open duplicates are suppressed. */
   readonly alerts_raised: number;
+  /** Inspector tasks raised from open warnings — the world investigating without being asked. */
+  readonly inspector_tasks: number;
   readonly admitted_task_id: string | null;
   readonly admission_reason: string | null;
   readonly expired_artifacts: number;
   readonly deleted_artifact_blobs: number;
+  /** Schedules that fired this tick, by outcome — the evidence that the world acted on its own. */
+  readonly schedules_fired: number;
+  readonly schedules_created: number;
+  readonly schedules_skipped: number;
+  readonly schedules_deferred: number;
 }
 
 export interface WorkerTickReport {
@@ -105,11 +119,25 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
       const openApprovals = await countOpenApprovals(tx, tenant.id);
       const checkReport = await runDailyCheck(tx, tenant.id, now);
       const alerts = await raiseAlertsForDailyCheck(tx, tenant.id, checkReport, now);
+      // A warning that stays a warning is a row nobody reads. This is what makes the world
+      // investigate on its own — still through a task, never by poking an idle agent (§8.4).
+      const inspector = await raiseInspectorTasksForAlerts(tx, {
+        tenantId: tenant.id,
+        budgetMinor: options.defaultTaskBudgetMinor ?? 100,
+        nowMs: now,
+      });
       const candidateId = await nextQueuedTaskId(tx, { tenantId: tenant.id, nowMs: now });
       const admission =
         candidateId === null
           ? null
           : await admitTask(tx, { tenantId: tenant.id, taskId: candidateId, nowMs: now });
+      // Schedules fire before the next admission is chosen, so a task a schedule just created is
+      // eligible in the same tick rather than a tick later.
+      const fired = await fireDueSchedules(tx, {
+        tenantId: tenant.id,
+        nowMs: now,
+        defaultBudgetMinor: options.defaultTaskBudgetMinor ?? 100,
+      });
       const retention = await sweepExpiredArtifacts(
         tx,
         new FilesystemBlobStore(options.artifactDir ?? './.data/artifacts'),
@@ -158,10 +186,15 @@ export async function runWorkerTick(options: WorkerOptions): Promise<WorkerTickR
         unknown_operations: unknownOperations,
         open_approvals: openApprovals,
         alerts_raised: alerts.created,
+        inspector_tasks: inspector.created,
         admitted_task_id: admission?.reason === 'admitted' ? candidateId : null,
         admission_reason: admission?.reason ?? null,
         expired_artifacts: retention.expired,
         deleted_artifact_blobs: retention.bytes_deleted,
+        schedules_fired: fired.fired,
+        schedules_created: fired.created,
+        schedules_skipped: fired.skipped,
+        schedules_deferred: fired.deferred,
       };
     });
     sweeps.push(sweep);

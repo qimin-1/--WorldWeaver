@@ -3,9 +3,11 @@
  *
  * The rule that shapes this module: **the reviewed agent does not close its own alert.** Closing is
  * a user action recorded with `acknowledged_by`; an `agent:*` principal is refused. Alerts are
- * deduplicated while open by `(category, summary)` so a daily check that keeps finding the same
- * condition does not create one row per tick — the condition stays visible, the row count does not
- * grow without bound.
+ * deduplicated while open by their identity — the `evidenceRef` when the caller supplies one, the
+ * summary otherwise — so a daily check that keeps finding the same condition does not create one
+ * row per tick. The summary alone is a poor identity: it embeds whatever number the check measured,
+ * so a backlog that moves from 1 to 9 reads as a new condition and raises a second alert for the
+ * same thing. `evidenceRef` names the condition, not its current magnitude.
  *
  * Severity follows §33.3:
  *  - `info`: a degradation worth seeing, no immediate action;
@@ -69,6 +71,13 @@ export async function raiseAlert(
     throw new ProtocolError('VALIDATION_FAILED', 'an alert needs a category and a summary');
   }
 
+  // The same condition must not re-alert just because the number it reports moved. `evidenceRef`
+  // identifies the condition; the summary is only a fallback for callers that have no reference.
+  const identity =
+    typeof input.evidenceRef === 'string' && input.evidenceRef.trim().length > 0
+      ? eq(tables.auditAlerts.evidenceRef, input.evidenceRef)
+      : eq(tables.auditAlerts.summary, input.summary);
+
   const existing = await tx
     .select()
     .from(tables.auditAlerts)
@@ -76,7 +85,7 @@ export async function raiseAlert(
       and(
         eq(tables.auditAlerts.tenantId, input.tenantId),
         eq(tables.auditAlerts.category, input.category),
-        eq(tables.auditAlerts.summary, input.summary),
+        identity,
         isNull(tables.auditAlerts.acknowledgedAt),
       ),
     )

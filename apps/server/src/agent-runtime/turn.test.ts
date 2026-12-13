@@ -85,9 +85,13 @@ class FakeStore implements TurnStore {
       model: '',
       providerSlug: 'fake',
       maxSensitivity: 'internal',
+      maxContextTokens: null,
+      maxOutputTokens: null,
     },
     regions: [REGION],
     capabilities: [{ name: METRICS.name, description: METRICS.description }],
+    /** Set by a test to prove the memories reach the prompt. */
+    memories: [],
   };
   taskContext: TaskContext = {
     role: { role: 'worker', definition_version: 1 },
@@ -107,8 +111,12 @@ class FakeStore implements TurnStore {
       model: '',
       providerSlug: 'fake',
       maxSensitivity: 'internal',
+      maxContextTokens: null,
+      maxOutputTokens: null,
     },
     regions: [REGION],
+    /** Set by a test to prove the memories reach the prompt. */
+    memories: [],
   };
   operations: readonly OperationEvidenceRow[] = [];
   verification: { conclusion: string; failureReason: string | null } | null = null;
@@ -129,6 +137,13 @@ class FakeStore implements TurnStore {
   }
   async shouldStop(): Promise<StopReason | null> {
     return this.stopReason;
+  }
+  /** What `remainingBudget` answers; a test can move it between steps to prove it is re-read. */
+  budget: number | null = null;
+  budgetAsks = 0;
+  async remainingBudget(): Promise<number | null> {
+    this.budgetAsks += 1;
+    return this.budget;
   }
   async setAgentStatus(_scope: TurnScope, to: AgentStatus): Promise<boolean> {
     this.statuses.push(to);
@@ -310,6 +325,10 @@ function harness(options: { judge?: boolean; signal?: AbortSignal } = {}) {
     model: 'fake-small',
     providerSlug: 'fake',
     maxSensitivity: 'internal',
+    // Unknown window: the prompt budget keeps its documented default, which is what a fake
+    // provider that declares nothing should behave like.
+    maxContextTokens: null,
+    maxOutputTokens: null,
   };
   store.conversation = { ...store.conversation, route };
   store.taskContext = { ...store.taskContext, route };
@@ -810,5 +829,74 @@ describe('runTaskTurn', () => {
     expect(outcome.status).toBe('error');
     expect(h.store.events).toEqual(['park:block']);
     expect(h.store.parked[0]?.detail).toContain('definition version is gone');
+  });
+});
+
+/**
+ * What a turn is told about the past (§16).
+ *
+ * A world that starts every task from nothing cannot accumulate experience, so the memories the
+ * store offers must actually reach the system prompt — and a turn with no memories must not
+ * pretend it has some.
+ */
+describe('memory in the assembled context', () => {
+  it('puts a task’s memories in the system prompt', async () => {
+    const h = harness();
+    h.store.taskContext = {
+      ...h.store.taskContext,
+      memories: [
+        {
+          memory_id: 'memory-1',
+          version: 1,
+          scope: 'task',
+          content: '任务「昨日巡检」（succeeded）。负载 12%。',
+          sensitivity: 'internal',
+          relevance: 8,
+          expires_at: null,
+        },
+      ],
+    };
+    h.provider.script({ kind: 'text', content: '负载正常。' });
+
+    await runTaskTurn(h.deps, TASK);
+
+    const system = h.recording.requests()[0]?.messages[0]?.content ?? '';
+    expect(system).toContain('## Remembered context');
+    expect(system).toContain('任务「昨日巡检」（succeeded）。负载 12%。');
+  });
+
+  it('says nothing about memory when there is none', async () => {
+    const h = harness();
+    h.provider.script({ kind: 'text', content: '负载正常。' });
+
+    await runTaskTurn(h.deps, TASK);
+
+    const system = h.recording.requests()[0]?.messages[0]?.content ?? '';
+    expect(system).not.toContain('## Remembered context');
+  });
+
+  it('gives a conversation turn the agent’s own memories and no task’s', async () => {
+    const h = harness();
+    h.store.conversation = {
+      ...h.store.conversation,
+      memories: [
+        {
+          memory_id: 'memory-2',
+          version: 2,
+          scope: 'agent',
+          content: '这个用户偏好中文回复。',
+          sensitivity: 'internal',
+          relevance: 5,
+          expires_at: null,
+        },
+      ],
+    };
+    h.provider.script({ kind: 'text', content: '好的。' });
+
+    await runConversationTurn(h.deps, MESSAGE);
+
+    const system = h.recording.requests()[0]?.messages[0]?.content ?? '';
+    expect(system).toContain('这个用户偏好中文回复。');
+    expect(system).toContain('(agent, v2)');
   });
 });

@@ -148,10 +148,10 @@ const MAX_TOOL_OUTPUT_CHARACTERS = 12_000;
 
 export const JUDGE_SYSTEM_PROMPT = [
   'You are an independent verifier. You did not do the work you are judging.',
-  'You are given the goal of a task, its completion criteria, the raw output of every tool call that was made, and the answer an agent gave.',
+  'You are given the goal of a task, its completion criteria, the raw output of every tool call that was made, the run context, and the answer an agent gave.',
   'Judge two separate things and report both.',
-  '"grounded": does the answer state as fact only what the tool output shows? A number, name or status that appears nowhere in the tool output makes it "fail". Saying that a metric is missing is not a grounding failure.',
-  '"criteria": are the completion criteria met by the work as a whole? A criterion that asks for something to be reported must be stated in the answer; a criterion about the system must be supported by the tool output. A criterion the output and the answer together do not support is "fail", even when the answer says so honestly.',
+  '"grounded": does the answer state as fact only what the tool output or the run context shows? A data value — a number, name, status or count — that appears nowhere in the tool output makes it "fail". The tool call envelope (its ok flag, status, operation id and capability name) and the region or task id are runtime metadata supplied by the system, not data claims; citing them does not make the answer ungrounded. Saying that a metric is missing is not a grounding failure.',
+  '"criteria": are the completion criteria met by the work as a whole? A criterion that asks for something to be reported must be stated in the answer; a criterion about the system must be supported by the tool output. A criterion the output and the answer together do not support is "fail", even when the answer says so honestly. A criterion that only restricts how the answer is worded (for example "only these fields" or "do not mention ok, output, an operation id or the region") is satisfied when all requested data is reported and the answer introduces no data values outside the tool output; naming the capability or the run context does not violate it.',
   'Reply with exactly one JSON object and nothing else: {"grounded":"pass","criteria":"fail","reason":"<one sentence naming the criterion>"}.',
 ].join('\n');
 
@@ -160,8 +160,14 @@ export function judgeMessages(input: {
   readonly completion_criteria: readonly string[];
   readonly operations: readonly OperationFact[];
   readonly answer: string;
+  readonly runtime?: {
+    readonly task_id: string;
+    readonly region_names: readonly string[];
+  };
 }): readonly ChatMessage[] {
   const toolOutput = input.operations.map((operation) => ({
+    ok: operation.status === 'succeeded',
+    operation_id: operation.operation_id,
     capability: operation.capability,
     status: operation.status,
     output: operation.output,
@@ -175,6 +181,9 @@ export function judgeMessages(input: {
         `Goal: ${input.goal}`,
         'Completion criteria:',
         ...input.completion_criteria.map((criterion) => `- ${criterion}`),
+        'Run context (supplied by the system, not a data claim):',
+        `Task id: ${input.runtime?.task_id ?? 'unknown'}`,
+        `Regions the task may run in: ${(input.runtime?.region_names ?? []).join(', ') || 'unknown'}`,
         `Tool output (${rendered.length > MAX_TOOL_OUTPUT_CHARACTERS ? 'truncated' : 'complete'}):`,
         rendered.slice(0, MAX_TOOL_OUTPUT_CHARACTERS),
         'Answer:',

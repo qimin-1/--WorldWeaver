@@ -130,14 +130,26 @@ const peopleCount = (regionId: string): number =>
           </dl>
           <dl class="kv">
             <dt>能力</dt>
-            <dd class="num">{{ tpl.capabilities.length }} 项</dd>
+            <dd class="num">
+              {{ tpl.usable_capability_count ?? tpl.capabilities.length }} /
+              {{ tpl.capabilities.length }} 可用
+            </dd>
           </dl>
           <ul class="tags">
-            <li v-for="cap in tpl.capabilities.slice(0, 4)" :key="cap" class="tag mono">
-              {{ cap }}
+            <li
+              v-for="cap in (
+                tpl.capabilities_detail ??
+                tpl.capabilities.map((name) => ({ name, usable: true, registered_only: false }))
+              ).slice(0, 6)"
+              :key="cap.name"
+              class="tag mono"
+              :class="{ 'tag--off': !cap.usable }"
+              :title="cap.usable ? '已实现并登记' : '未接入'"
+            >
+              {{ cap.name }}
             </li>
-            <li v-if="tpl.capabilities.length > 4" class="tag">
-              +{{ tpl.capabilities.length - 4 }}
+            <li v-if="tpl.capabilities.length > 6" class="tag">
+              +{{ tpl.capabilities.length - 6 }}
             </li>
           </ul>
         </article>
@@ -312,6 +324,14 @@ const peopleCount = (regionId: string): number =>
   background: var(--bg-3);
   border: 1px solid var(--line-1);
   color: var(--ink-3);
+}
+/* A declared capability this deployment cannot run. Dimmed and struck, so a region that looks
+   fully equipped but is mostly declarations cannot be mistaken for a working one. */
+.tag--off {
+  color: var(--ink-4);
+  background: transparent;
+  border-style: dashed;
+  text-decoration: line-through;
 }
 
 @media (max-width: 900px) {

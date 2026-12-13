@@ -328,7 +328,12 @@ describe.skipIf(!hasTestDatabase)('usage ledger (§9.6)', () => {
       }),
     );
 
-    const ledger = await db.select().from(tables.usageLedger);
+    // Filtered by tenant: several test files write to this table against the same database, and
+    // an unfiltered count asserts on whatever another file happened to leave behind.
+    const ledger = await db
+      .select()
+      .from(tables.usageLedger)
+      .where(eq(tables.usageLedger.tenantId, tenantId));
     expect(ledger).toHaveLength(1);
     expect(Number(ledger[0]!.costMinor)).toBe(7);
     expect(ledger[0]!.currency).toBe('USD');
@@ -357,7 +362,10 @@ describe.skipIf(!hasTestDatabase)('usage ledger (§9.6)', () => {
         status: 'succeeded',
       }),
     );
-    const ledger = await db.select().from(tables.usageLedger);
+    const ledger = await db
+      .select()
+      .from(tables.usageLedger)
+      .where(eq(tables.usageLedger.tenantId, tenantId));
     expect(ledger[0]!.currency).toBe('unknown');
   });
 

@@ -130,9 +130,17 @@ const rawSchema = z.object({
    */
   WH_AGENTS_ENABLED: booleanish,
   WH_AGENTS_POLL_MS: z.coerce.number().int().min(250).max(60_000).default(2_000),
-  /** Model calls one turn may make. A turn that needs more is a task that should be split (§8.3). */
+  /**
+   * Model calls one turn may make. A turn that needs more is a task that should be split (§8.3).
+   */
   WH_AGENTS_MAX_STEPS: z.coerce.number().int().min(1).max(100).default(12),
-  WH_AGENTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(32_000).default(2_048),
+  /**
+   * Per-call output ceiling. The default matches what the connected models declare (110k); the
+   * hard maximum is a sanity bound, not a statement about any provider. A model that declares a
+   * smaller ceiling gets its own number — the runtime takes the lower of this and the route's
+   * declaration, so asking for more than a model can produce never reaches it.
+   */
+  WH_AGENTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(200_000).default(110_000),
   WH_AGENTS_STEP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
   WH_AGENTS_MAX_CONCURRENT_TURNS: z.coerce.number().int().min(1).max(16).default(2),
   /** Whether a second, independent model call judges the answer against the tool output. */

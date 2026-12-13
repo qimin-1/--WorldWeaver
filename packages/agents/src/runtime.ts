@@ -129,6 +129,12 @@ export interface RuntimeDeps {
   readonly tracePrefix: string;
   /** Remaining model budget in minor units; `null` means unlimited. */
   readonly remainingMinor: number | null;
+  /**
+   * Re-read before every model call. A budget fixed at the start of a turn would let a long
+   * turn spend past its ceiling; asking again makes the limit a property of the task's
+   * persisted counters, not of this process's memory.
+   */
+  readonly remainingBudget?: () => Promise<number | null>;
   /** Asked before every model call and every tool call. */
   readonly shouldStop?: () => Promise<StopReason | null>;
   readonly onEvent?: (event: StepEvent) => Promise<void>;
@@ -245,6 +251,10 @@ export async function runAgentTurn(deps: RuntimeDeps, input: TurnInputSource): P
     else messages[0] = assembled.messages[0]!;
 
     let result: GatewayResult;
+    // A budget that was never refreshed would let a long turn spend past its ceiling, so the
+    // persisted remaining amount is asked for again before every call.
+    const remainingMinor =
+      deps.remainingBudget === undefined ? deps.remainingMinor : await deps.remainingBudget();
     try {
       result = await deps.gateway.call({
         request: {
@@ -258,7 +268,7 @@ export async function runAgentTurn(deps: RuntimeDeps, input: TurnInputSource): P
           maxOutputTokens: deps.limits.maxOutputTokens,
           timeoutMs: deps.limits.stepTimeoutMs,
         },
-        budget: { remainingMinor: deps.remainingMinor, spentMinor: 0 },
+        budget: { remainingMinor, spentMinor: 0 },
         ...(deps.signal === undefined ? {} : { signal: deps.signal }),
       });
     } catch (err) {

@@ -4,6 +4,7 @@ import {
   Globe,
   Bot,
   ListChecks,
+  CalendarClock,
   ShieldCheck,
   LayoutGrid,
   Plug,
@@ -38,6 +39,13 @@ const items = computed<
     name: '任务',
     icon: ListChecks,
     badge: store.counts.value.running_tasks,
+    badgeTone: 'teal',
+  },
+  {
+    id: 'schedules',
+    name: '定时',
+    icon: CalendarClock,
+    badge: s.scheduleRows.filter((item) => item.status === 'active').length,
     badgeTone: 'teal',
   },
   {

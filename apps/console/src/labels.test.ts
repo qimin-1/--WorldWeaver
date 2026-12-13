@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { ago, capabilityPhrase, duration, label, money, shortId } from './labels';
+import {
+  ago,
+  capabilityPhrase,
+  duration,
+  label,
+  money,
+  shortId,
+  verdictOf,
+  verdictText,
+  verdictTone,
+} from './labels';
 
 describe('label', () => {
   it('translates known enum values and passes unknown ones through', () => {
@@ -93,5 +103,40 @@ describe('duration', () => {
 
   it('renders missing durations as an em dash', () => {
     expect(duration(null)).toBe('—');
+  });
+});
+
+/**
+ * The judge verdict.
+ *
+ * The bug this pins down: the judge answers with the strings `pass` / `fail`, and the detail panel
+ * compared them against `true`. Every verified task therefore showed "有据 否 / 达标 否" next to
+ * five green checks. Reading the real value is not enough on its own — an unanswered question must
+ * not be shown as a "no".
+ */
+describe('verdict', () => {
+  it('reads the strings the judge actually writes', () => {
+    expect(verdictOf('pass')).toBe('pass');
+    expect(verdictOf('fail')).toBe('fail');
+  });
+
+  it('still reads a boolean from an older stored result', () => {
+    expect(verdictOf(true)).toBe('pass');
+    expect(verdictOf(false)).toBe('fail');
+  });
+
+  it('keeps an unanswered or unparseable question distinct from a refusal', () => {
+    expect(verdictOf(null)).toBe('unknown');
+    expect(verdictOf(undefined)).toBe('unknown');
+    expect(verdictOf('maybe')).toBe('unknown');
+    expect(verdictText('unknown')).toBe('未判');
+    expect(verdictTone('unknown')).toBe('');
+  });
+
+  it('gives a pass and a fail different tones', () => {
+    expect(verdictTone('pass')).toBe('chip-teal');
+    expect(verdictTone('fail')).toBe('chip-rose');
+    expect(verdictText('pass')).toBe('是');
+    expect(verdictText('fail')).toBe('否');
   });
 });

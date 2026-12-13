@@ -13,6 +13,7 @@ import {
   OBSERVATION_EVENTS,
   OPTIMIZATION_EVENTS,
   REGION_EVENTS,
+  SCHEDULE_EVENTS,
   TASK_EVENTS,
   TOOL_EVENTS,
   VAULT_EVENTS,
@@ -36,6 +37,7 @@ const FAMILIES = {
   optimization: OPTIMIZATION_EVENTS,
   feedback: FEEDBACK_EVENTS,
   verification: VERIFICATION_EVENTS,
+  schedule: SCHEDULE_EVENTS,
 } as const;
 
 describe('event catalogue (§38)', () => {

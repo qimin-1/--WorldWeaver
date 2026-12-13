@@ -158,6 +158,49 @@ const SENSITIVITY: Record<string, string> = {
   secret: '机密',
 };
 
+const SCHEDULE_STATUS: Record<string, string> = {
+  active: '运行中',
+  paused: '已暂停',
+  ended: '已结束',
+};
+
+const SCHEDULE_TONE: Record<string, 'teal' | 'amber' | 'rose' | 'sky' | 'mute'> = {
+  active: 'teal',
+  paused: 'amber',
+  ended: 'mute',
+};
+
+const SCHEDULE_OUTCOME: Record<string, string> = {
+  created: '已建任务',
+  skipped_overlap: '上一次未完成',
+  skipped_daily_budget: '超出当日上限',
+  skipped_missed: '错过未补',
+  skipped_no_region: '区域已不存在',
+  refused: '被拒绝',
+  failed: '失败',
+};
+
+const SCHEDULE_OUTCOME_TONE: Record<string, 'teal' | 'amber' | 'rose' | 'sky' | 'mute'> = {
+  created: 'teal',
+  skipped_overlap: 'amber',
+  skipped_daily_budget: 'amber',
+  skipped_missed: 'mute',
+  skipped_no_region: 'rose',
+  refused: 'rose',
+  failed: 'rose',
+};
+
+const OVERLAP_POLICY: Record<string, string> = {
+  skip: '跳过',
+  queue_one: '排队一个',
+  allow: '允许并行',
+};
+
+const CATCH_UP: Record<string, string> = {
+  none: '不补跑',
+  catch_up_once: '补跑一次',
+};
+
 export type Tone = 'teal' | 'amber' | 'rose' | 'sky' | 'mute';
 
 function pick(map: Record<string, string>, value: string | null | undefined): string {
@@ -185,6 +228,12 @@ export const label = {
   approvalMode: (v: string | null | undefined) => pick(APPROVAL_MODE, v),
   leaseMode: (v: string | null | undefined) => pick(LEASE_MODE, v),
   sensitivity: (v: string | null | undefined) => pick(SENSITIVITY, v),
+  scheduleStatus: (v: string | null | undefined) => pick(SCHEDULE_STATUS, v),
+  scheduleTone: (v: string | null | undefined) => tone(SCHEDULE_TONE, v),
+  scheduleOutcome: (v: string | null | undefined) => pick(SCHEDULE_OUTCOME, v),
+  scheduleOutcomeTone: (v: string | null | undefined) => tone(SCHEDULE_OUTCOME_TONE, v),
+  overlapPolicy: (v: string | null | undefined) => pick(OVERLAP_POLICY, v),
+  catchUp: (v: string | null | undefined) => pick(CATCH_UP, v),
   connection: (v: string) =>
     v === 'live'
       ? '实时'
@@ -261,4 +310,33 @@ export function duration(seconds: number | null | undefined): string {
   const days = Math.floor(seconds / 86_400);
   const hours = Math.round((seconds % 86_400) / 3600);
   return hours === 0 ? `${days} 天` : `${days} 天 ${hours} 小时`;
+}
+
+/**
+ * A judge's answer to one of its two questions.
+ *
+ * The judge replies with the strings `pass` / `fail`, and `null` when a question was not asked or
+ * the reply could not be parsed. Three states, not two: "not answered" is a different claim from
+ * "answered no", and rendering the second for the first would misreport the verification. Booleans
+ * are accepted too, so an older stored result still reads correctly.
+ */
+export type Verdict = 'pass' | 'fail' | 'unknown';
+
+export function verdictOf(value: unknown): Verdict {
+  if (value === 'pass' || value === true) return 'pass';
+  if (value === 'fail' || value === false) return 'fail';
+  return 'unknown';
+}
+
+/** Chip tone for a verdict; an unanswered question gets no tone at all. */
+export function verdictTone(verdict: Verdict): string {
+  if (verdict === 'pass') return 'chip-teal';
+  if (verdict === 'fail') return 'chip-rose';
+  return '';
+}
+
+export function verdictText(verdict: Verdict): string {
+  if (verdict === 'pass') return '是';
+  if (verdict === 'fail') return '否';
+  return '未判';
 }

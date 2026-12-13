@@ -35,14 +35,23 @@ export async function main(): Promise<void> {
     sink: jsonLineSink((line) => process.stdout.write(`${line}\n`)),
     intervalMs: config.worker.intervalMs,
     artifactDir: config.artifacts.localDir,
+    defaultTaskBudgetMinor: config.models.defaultTaskBudgetMinor,
     onTick: (report) => {
       const totals = report.tenants.reduce(
         (accumulator, tenant) => ({
           offline_nodes: accumulator.offline_nodes + tenant.offline_nodes.length,
           expired_approvals: accumulator.expired_approvals + tenant.expired_approvals.length,
           expired_sessions: accumulator.expired_sessions + tenant.expired_sessions,
+          schedules_fired: accumulator.schedules_fired + tenant.schedules_fired,
+          schedules_created: accumulator.schedules_created + tenant.schedules_created,
         }),
-        { offline_nodes: 0, expired_approvals: 0, expired_sessions: 0 },
+        {
+          offline_nodes: 0,
+          expired_approvals: 0,
+          expired_sessions: 0,
+          schedules_fired: 0,
+          schedules_created: 0,
+        },
       );
       process.stdout.write(
         `${JSON.stringify({ worker_tick: report.ran_at, outbox: report.outbox, ...totals })}\n`,

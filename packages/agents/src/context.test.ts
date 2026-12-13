@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { assembleContext, DEFAULT_CONTEXT_LIMITS, type AssembleInput } from './context.js';
+import {
+  assembleContext,
+  contextLimitsForWindow,
+  DEFAULT_CONTEXT_LIMITS,
+  type AssembleInput,
+} from './context.js';
 
 function baseInput(overrides: Partial<AssembleInput> = {}): AssembleInput {
   return {
@@ -279,5 +284,56 @@ describe('assembleContext (§8.6)', () => {
     );
     expect(context.sensitivity).toBe('internal');
     expect(context.messages[0]!.content).not.toContain('x: y');
+  });
+});
+
+/**
+ * The prompt budget as a function of the model's window.
+ *
+ * The failure this pins down: the budget was a flat 24,000 characters no matter which model served
+ * the turn, so a 50-message conversation was refused outright ("assembled context exceeds the
+ * character budget") while the model could take a million tokens. A limit that ignores the engine
+ * is not a safety limit.
+ */
+describe('contextLimitsForWindow', () => {
+  it('reserves the output the model may produce and budgets the rest', () => {
+    expect(
+      contextLimitsForWindow({ maxContextTokens: 1_000_000, maxOutputTokens: 110_000 }),
+    ).toEqual({ maxCharacters: 890_000 });
+  });
+
+  it('reserves a tenth when the model states no output cap', () => {
+    expect(contextLimitsForWindow({ maxContextTokens: 100_000, maxOutputTokens: null })).toEqual({
+      maxCharacters: 90_000,
+    });
+  });
+
+  it('returns nothing when the window is unknown, so the caller keeps its default', () => {
+    expect(contextLimitsForWindow({ maxContextTokens: null, maxOutputTokens: null })).toBeNull();
+    expect(contextLimitsForWindow({ maxContextTokens: 0, maxOutputTokens: 100 })).toBeNull();
+    expect(
+      contextLimitsForWindow({ maxContextTokens: Number.NaN, maxOutputTokens: null }),
+    ).toBeNull();
+  });
+
+  it('never returns a negative budget when the output cap exceeds the window', () => {
+    expect(contextLimitsForWindow({ maxContextTokens: 1_000, maxOutputTokens: 5_000 })).toEqual({
+      maxCharacters: 0,
+    });
+  });
+
+  it('lets a long conversation that the flat cap refused through', () => {
+    // The real numbers: 50 messages totalling 48,520 characters, 12 of them in the window.
+    const history = Array.from({ length: 12 }, (_, index) => ({
+      role: 'user' as const,
+      content: 'x'.repeat(2_000) + String(index),
+    }));
+    const limits = contextLimitsForWindow({
+      maxContextTokens: 1_000_000,
+      maxOutputTokens: 110_000,
+    });
+    expect(limits).not.toBeNull();
+    const context = assembleContext(baseInput({ history, limits: limits! }));
+    expect(context.estimatedCharacters).toBeGreaterThan(DEFAULT_CONTEXT_LIMITS.maxCharacters);
   });
 });

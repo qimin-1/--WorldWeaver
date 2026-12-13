@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { Plug, KeyRound, Activity, PowerOff, Plus } from 'lucide-vue-next';
 
+import type { ModelProfileView } from '../api';
 import { store } from '../store';
 import { dateTime, label } from '../labels';
 
@@ -17,6 +18,27 @@ const form = ref({
 });
 const busy = ref(false);
 const showForm = ref(false);
+
+/**
+ * The models each connected provider serves.
+ *
+ * A profile can only route to a model its provider declared, so the picker is built from what was
+ * recorded rather than from free text. That is the difference between "four models are registered"
+ * and "four models are usable".
+ */
+function modelsOf(providerSlug: string): readonly string[] {
+  return s.providers.find((provider) => provider.slug === providerSlug)?.models ?? [];
+}
+
+/** Which provider and model a profile currently routes to. */
+function primaryOf(profile: ModelProfileView): { provider_slug: string; model: string } {
+  const primary = (profile.config as { primary?: { provider_slug?: unknown; model?: unknown } })
+    .primary;
+  return {
+    provider_slug: typeof primary?.provider_slug === 'string' ? primary.provider_slug : '',
+    model: typeof primary?.model === 'string' ? primary.model : '',
+  };
+}
 
 const PRESETS = [
   { slug: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -234,7 +256,27 @@ async function submit(): Promise<void> {
             {{ profile.display_name }}
             <small class="mono">{{ profile.slug }}</small>
           </span>
-          <span>
+          <span class="route">
+            <select
+              class="select"
+              :value="primaryOf(profile).model"
+              :disabled="modelsOf(primaryOf(profile).provider_slug).length === 0"
+              @change="
+                store.switchProfileModel(
+                  profile.slug,
+                  primaryOf(profile).provider_slug,
+                  ($event.target as HTMLSelectElement).value,
+                )
+              "
+            >
+              <option
+                v-for="model in modelsOf(primaryOf(profile).provider_slug)"
+                :key="model"
+                :value="model"
+              >
+                {{ model }}
+              </option>
+            </select>
             <span class="chip">{{ label.sensitivity(profile.max_sensitivity) }}</span>
           </span>
         </div>
@@ -305,6 +347,17 @@ async function submit(): Promise<void> {
 .presets {
   display: flex;
   gap: 2px;
+}
+
+/* The routing row: a model picker plus the profile's sensitivity. */
+.route {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  justify-content: flex-end;
+}
+.route .select {
+  max-width: 220px;
 }
 
 .form {
@@ -385,6 +438,10 @@ async function submit(): Promise<void> {
   }
   .table__row > span:nth-child(n + 3) {
     display: none;
+  }
+  /* The model picker is the point of the row on a phone: keep it, drop the sensitivity chip. */
+  .table__row--two > .route {
+    display: flex;
   }
 }
 </style>

@@ -122,10 +122,24 @@ export async function runDailyCheck(
   const dayAgo = new Date(nowMs - 24 * 60 * 60 * 1000);
   const hourAgo = new Date(nowMs - 60 * 60 * 1000);
 
+  // Only rows that have been waiting are a backlog. The worker publishes at the top of every
+  // 15-second sweep and then writes new rows during the same sweep, so at the moment this check
+  // runs there are almost always one or two unpublished rows that are simply waiting for the next
+  // tick. Counting those made the check warn permanently in production: a healthy worker looked
+  // like a dead one, the alert summary embedded the changing count, and every new count became a
+  // fresh alert (the `(1)` and `(9)` pair in the audit log). Two minutes is eight sweeps — long
+  // enough that ordinary in-flight rows are excluded, short enough to catch a stalled publisher.
+  const backlogCutoff = new Date(nowMs - 2 * 60 * 1000);
   const [outboxRow] = await db
     .select({ value: sql<string>`count(*)` })
     .from(tables.outbox)
-    .where(and(eq(tables.outbox.tenantId, tenantId), isNull(tables.outbox.publishedAt)));
+    .where(
+      and(
+        eq(tables.outbox.tenantId, tenantId),
+        isNull(tables.outbox.publishedAt),
+        lt(tables.outbox.createdAt, backlogCutoff),
+      ),
+    );
 
   const [offlineNodes] = await db
     .select({ value: sql<string>`count(*)` })
