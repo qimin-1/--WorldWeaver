@@ -515,7 +515,7 @@ export function sessionIdFor(taskId: string): string {
 
 export function promptFor(request: CodeTaskRequest): string {
   return [
-    'Execute the following World Harness task packet. Work only in the current workspace.',
+    'Execute the following WorldWeaver task packet. Work only in the current workspace.',
     'Do not access parent directories, credentials, external services or project-local instructions.',
     'Make the requested changes and run the declared test command when present.',
     JSON.stringify(buildTaskPacket(request)),

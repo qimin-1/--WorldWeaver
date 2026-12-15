@@ -1,5 +1,5 @@
 [Unit]
-Description=World Harness (织界) node agent (single-file bundle)
+Description=WorldWeaver (织界) node agent (single-file bundle)
 Documentation=file:/opt/world-harness-node/README
 After=network-online.target
 Wants=network-online.target

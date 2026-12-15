@@ -2,7 +2,7 @@
   "name": "world-harness",
   "version": "0.1.0",
   "private": true,
-  "description": "AI World OS / World Harness - model-agnostic AI world runtime",
+  "description": "WorldWeaver - model-agnostic AI world runtime",
   "license": "MIT",
   "type": "module",
   "engines": {

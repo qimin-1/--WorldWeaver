@@ -1,5 +1,5 @@
 /**
- * API client for the World Harness control plane.
+ * API client for the WorldWeaver control plane.
  *
  * Shapes here were read off real responses from the running production instance (2026-12-04), not
  * inferred from the specification: several list endpoints use different key names than their

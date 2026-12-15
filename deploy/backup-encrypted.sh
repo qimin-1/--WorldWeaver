@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Encrypted, self-verifying World Harness backup (WH-SPEC-001 §33.4–§33.6).
+# Encrypted, self-verifying WorldWeaver backup (WH-SPEC-001 §33.4–§33.6).
 # No credential appears in the unit, command line, source or backup manifest.
 set -euo pipefail
 

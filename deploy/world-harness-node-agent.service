@@ -1,5 +1,5 @@
 [Unit]
-Description=World Harness (织界) node agent for this machine
+Description=WorldWeaver (织界) node agent for this machine
 After=network-online.target world-harness.service
 Wants=network-online.target
 

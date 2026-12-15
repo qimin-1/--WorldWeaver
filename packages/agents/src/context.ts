@@ -259,7 +259,7 @@ export function assembleContext(input: AssembleInput): AssembledContext {
 
   sections.push(
     [
-      `You are a ${input.role.role} in the World Harness.`,
+      `You are a ${input.role.role} in the WorldWeaver.`,
       `Definition version: ${input.role.definition_version}.`,
       '',
       input.role.persona,

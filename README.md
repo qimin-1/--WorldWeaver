@@ -1,4 +1,4 @@
-# World Harness (AI World OS)
+# WorldWeaver
 
 [Contributing](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
 
@@ -32,18 +32,21 @@ Each line below maps to an automated test in this repository (see the
 [acceptance matrix](docs/acceptance-matrix.md), 54 cases, all `verified`).
 
 **Agents and models**
+
 - One agent can switch model profiles mid-life without losing identity or version; the next call is served by the other provider.
 - A provider failure fails over across a 3-provider chain, names the providers it tried, and refuses on privacy, budget or request grounds instead of silently degrading.
 - An idle agent makes **zero** model calls (verified across 240 heartbeat/timer ticks). You do not pay for characters standing still.
 - A crashed agent is detected by stale heartbeat and recovered; a live one is refused.
 
 **Regions and tools**
+
 - An agent outside a region cannot see or call that region's tools — visibility is filtered at the gateway, not by convention.
 - Two tasks wanting the same exclusive tool get a lease; a stale lease holder returning after a disconnect is rejected by fencing token.
 - A region can be paused, drained, quarantined or failed, and each state refuses work differently (`degraded` still accepts).
 - A region is a manifest plus an adapter, so a failed contract run can never be promoted.
 
 **Memory and perception**
+
 - Two sources that disagree are both kept, with provenance — no silent overwrite.
 - A query for private region memory is scope-filtered in the query itself.
 - A vector index failure degrades to a scan and a rebuild repairs it, rather than losing recall silently.
@@ -51,6 +54,7 @@ Each line below maps to an automated test in this repository (see the
 - Memory deletion clears the index entry and pointer, so a stale entry cannot resurface.
 
 **High-risk actions and secrets**
+
 - Vault material never leaves the vault except through a grant; rows and events are scanned to prove it did not leak.
 - Changing parameters after approval invalidates the approval (`approval_changed`); the same approval cannot be consumed twice.
 - An executor cannot approve itself.

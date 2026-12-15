@@ -42,7 +42,7 @@ async function submit(): Promise<void> {
         </svg>
         <div>
           <h1>织界</h1>
-          <p>World Harness 控制台</p>
+          <p>WorldWeaver 控制台</p>
         </div>
       </div>
 

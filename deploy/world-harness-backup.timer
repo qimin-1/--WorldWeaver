@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily encrypted World Harness backup
+Description=Daily encrypted WorldWeaver backup
 
 [Timer]
 OnCalendar=*-*-* 03:20:00

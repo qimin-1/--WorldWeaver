@@ -1,5 +1,5 @@
 [Unit]
-Description=World Harness encrypted database and artifact backup
+Description=WorldWeaver encrypted database and artifact backup
 Requires=postgresql.service
 After=postgresql.service
 

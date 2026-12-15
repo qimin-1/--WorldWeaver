@@ -356,7 +356,7 @@ export class ConfiguredModelRuntime implements ChatModelRuntime {
             {
               role: 'system',
               content:
-                'Answer as the selected World Harness agent. Do not claim tool execution without a tool result.',
+                'Answer as the selected WorldWeaver agent. Do not claim tool execution without a tool result.',
             },
             { role: 'user', content: input.prompt },
           ],

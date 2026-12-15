@@ -18,7 +18,7 @@ export const DEMO_NEWS_NAME = 'Demo Wire (synthetic)';
 const ITEMS: readonly RawNewsItem[] = [
   {
     url: 'https://example.invalid/demo-wire/2026-12-02/world-harness-stage-9',
-    title: 'World Harness adds news, discovery and review regions',
+    title: 'WorldWeaver adds news, discovery and review regions',
     body: 'The harness gained a news region with source-level traceability, a discovery region that scores public projects with citations, and a review region that turns user feedback into approved, canaried proposals. This is a synthetic item for the demo feed.',
     publishedAt: '2026-12-02T01:00:00.000Z',
     topics: ['release'],

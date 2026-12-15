@@ -1,4 +1,4 @@
-# Contributing to World Harness
+# Contributing to WorldWeaver
 
 This is a TypeScript monorepo (pnpm workspaces) implementing the AI-world runtime
 described in `README.md`. Before changing anything, read the README's directory

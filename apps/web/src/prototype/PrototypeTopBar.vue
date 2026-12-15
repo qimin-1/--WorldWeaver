@@ -65,7 +65,7 @@ function open(
 
 <template>
   <header class="top">
-    <div class="brand" aria-label="织界 World Harness">
+    <div class="brand" aria-label="织界 WorldWeaver">
       <span class="brand-mark" aria-hidden="true"> <i></i><i></i><i></i> </span>
       <span class="brand-copy">
         <strong>织界</strong>

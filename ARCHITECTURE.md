@@ -1,6 +1,6 @@
 # Architecture
 
-World Harness is a model-agnostic runtime for AI worlds. This document is the
+WorldWeaver is a model-agnostic runtime for AI worlds. This document is the
 map a contributor needs: what the layers are, which way dependencies point, and
 where a change belongs. It does not restate the README's feature list or its
 acceptance matrix.

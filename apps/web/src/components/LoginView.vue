@@ -26,7 +26,7 @@ async function submit(): Promise<void> {
       <div class="head">
         <span class="mark" aria-hidden="true"></span>
         <div>
-          <h2>World Harness · 织界</h2>
+          <h2>WorldWeaver · 织界</h2>
           <p class="dim" style="margin: 2px 0 0; font-size: 12.5px">登录后观察并控制这个世界。</p>
         </div>
       </div>
