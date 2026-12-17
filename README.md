@@ -1,6 +1,6 @@
 # WorldWeaver
 
-[Contributing](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
+[简体中文](README.zh.md) · [Contributing](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
 
 A model-agnostic runtime for AI worlds: regions, agents, tasks, tool leases, events,
 memory and audit, all behind one set of protocols. It implements an internal design
